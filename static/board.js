@@ -85,7 +85,7 @@ function sectorCard(s, narrative, old, historical=false){
       <span class="sector-state">${esc(status)} <b aria-hidden="true">⌄</b></span>
     </summary><div class="sector-body">
     <div class="research"><div><h4>核心论点</h4><p>${esc(narrative?.thesis || '当前规则方向见上方。')}</p></div><div><h4>反证与观察</h4><p>${esc(narrative?.counter || s.focus)}</p></div><div><h4>条件式行动</h4><p>${esc(narrative?.action || '等待下一次研判。')}</p></div></div>
-    <div class="triggers"><div><h4>短线触发条件 · ${f.window} 期</h4>${condition(f,s.unit,historical?null:s.next,!historical)}</div><div><h4>波段触发条件 · ${w.window} 期</h4>${condition(w,s.unit,historical?null:s.next,!historical)}</div></div>
+    <div class="triggers"><div><h4>短线触发条件 · ${f.window} 期</h4>${condition(f,s.unit,historical?null:s.next,false)}</div><div><h4>波段触发条件 · ${w.window} 期</h4>${condition(w,s.unit,historical?null:s.next,false)}</div></div>
     <div class="evidence"><h4>数据证据</h4>${(refs.length?refs:rows.slice(0,5)).map(p=>`<span>${link(p.url,p.name)} <b>${fmt(p.value)} ${esc(p.unit)}</b> <small>${formatTime(p.period)} · ${esc(p.source)}</small></span>`).join('')||'<span class="quiet">等候可用数据。</span>'}</div>
     </div></details>`;
 }
