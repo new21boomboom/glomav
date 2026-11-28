@@ -1,12 +1,4 @@
-.mark,.admin-mark{position:relative;display:grid;place-items:center;flex:0 0 auto;width:42px;height:42px;overflow:visible;border:0;border-radius:0;background:none;box-shadow:none}
-.admin-mark{width:40px;height:40px}
-.mark:before,.mark:after,.admin-mark:before,.admin-mark:after{display:none}
-.mark svg,.admin-mark svg{width:36px;height:36px;fill:none;stroke-linecap:round;stroke-linejoin:round;filter:drop-shadow(0 1px 1px #40290066)}
-.admin-mark svg{width:35px;height:35px}
-.mark .logo-shadow,.admin-mark .logo-shadow{fill:#704a19;stroke:#704a19;stroke-width:.7}
-.mark .logo-globe,.admin-mark .logo-globe{fill:url(#logo-gold);stroke:#fff0b1;stroke-width:1.2}
-.mark .logo-grid,.admin-mark .logo-grid{stroke:#80581e;stroke-width:1.15;opacity:.85}
-.mark .logo-shine,.admin-mark .logo-shine{stroke:#fff8d9;stroke-width:1.4;opacity:.9}
-.mark .logo-chart,.admin-mark .logo-chart{stroke:#174153;stroke-width:2.25}
+.brand-logo{display:block;flex:0 0 auto;width:54px;height:58px;object-fit:contain}
+.admin-brand .brand-logo{width:52px;height:56px}
 .admin-brand{display:inline-flex;align-items:center;gap:10px;white-space:nowrap}
-@media(max-width:600px){.mark{width:34px;height:34px}.mark svg{width:30px;height:30px}}
+@media(max-width:600px){.brand-logo{width:46px;height:50px}.admin-brand .brand-logo{width:46px;height:50px}}
