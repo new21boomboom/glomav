@@ -1,0 +1,67 @@
+import contextlib, datetime as dt, hashlib, json, math, os, sqlite3
+from pathlib import Path
+from urllib.parse import urlparse
+from .catalog import SERIES
+
+UTC=dt.timezone.utc
+
+def now():
+    return dt.datetime.now(UTC).isoformat(timespec='seconds')
+
+def dumps(obj):
+    return json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(',',':'), allow_nan=False)
+
+def digest(obj):
+    return hashlib.sha256(dumps(obj).encode()).hexdigest()
+
+def connect():
+    path=Path(os.getenv('FINBOARD_DB','/var/lib/finboard/board.sqlite'))
+    path.parent.mkdir(parents=True,exist_ok=True)
+    db=sqlite3.connect(path,timeout=20)
+    db.row_factory=sqlite3.Row
+    db.execute('PRAGMA foreign_keys=ON')
+    return db
+
+@contextlib.contextmanager
+def session():
+    with contextlib.closing(connect()) as db, db:
+        yield db
+
+def init():
+    with session() as db:
+        db.execute('PRAGMA journal_mode=WAL')
+        db.executescript('''
+        CREATE TABLE IF NOT EXISTS obs(id INTEGER PRIMARY KEY, series TEXT, period TEXT, value REAL, amount REAL, published TEXT, seen TEXT, url TEXT);
+        CREATE INDEX IF NOT EXISTS obs_time ON obs(series,period,id DESC);
+        CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, fingerprint TEXT UNIQUE, title TEXT, stamp TEXT, source TEXT, url TEXT, kind TEXT, topic TEXT, seen TEXT);
+        CREATE TABLE IF NOT EXISTS jobs(name TEXT PRIMARY KEY, checked TEXT, success TEXT, error TEXT, failures INTEGER DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS config(key TEXT PRIMARY KEY,value TEXT);
+        CREATE TABLE IF NOT EXISTS reports(id INTEGER PRIMARY KEY, stamp TEXT, mode TEXT, signature TEXT, snapshot TEXT, narrative TEXT);
+        CREATE TABLE IF NOT EXISTS checks(id INTEGER PRIMARY KEY, stamp TEXT, status TEXT, report INTEGER);
+        CREATE TABLE IF NOT EXISTS outcomes(report INTEGER, sector TEXT, horizon TEXT, realised REAL, hit INTEGER, endperiod TEXT, PRIMARY KEY(report,sector,horizon));
+        ''')
+        event_columns={row['name'] for row in db.execute('PRAGMA table_info(events)')}
+        if 'title_zh' not in event_columns:
+            db.execute('ALTER TABLE events ADD COLUMN title_zh TEXT')
+
+def put(db,series,period,value,url,amount=None,published=None,*,allowed=None):
+    value=float(value)
+    from .catalog import registry
+    if (series not in (allowed if allowed is not None else SERIES) and series not in registry(db)) or not math.isfinite(value) or urlparse(url).scheme not in ('http','https'): raise ValueError('invalid observation')
+    prev=db.execute('SELECT value,amount,published,id FROM obs WHERE series=? AND period=? ORDER BY id DESC LIMIT 1',(series,period)).fetchone()
+    if prev and tuple(prev)[:3]==(value,amount,published): return prev['id']
+    return db.execute('INSERT INTO obs(series,period,value,amount,published,seen,url) VALUES(?,?,?,?,?,?,?)',(series,period,value,amount,published,now(),url)).lastrowid
+
+def history(db,series,n=90,after=None):
+    clause='AND period>?' if after else ''
+    args=[series]+([after] if after else [])+[n]
+    order='ASC' if after else 'DESC'
+    rows=db.execute(f'SELECT * FROM obs WHERE id IN (SELECT max(id) FROM obs WHERE series=? {clause} GROUP BY period ORDER BY period {order} LIMIT ?) ORDER BY period',args)
+    return [dict(r) for r in rows]
+
+def setting(db,key,default):
+    r=db.execute('SELECT value FROM config WHERE key=?',(key,)).fetchone()
+    return r[0] if r else default
+
+def set_setting(db,key,value):
+    db.execute('INSERT OR REPLACE INTO config VALUES(?,?)',(key,str(value)))

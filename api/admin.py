@@ -1,0 +1,262 @@
+"""Private management endpoints and single administrator sessions."""
+import datetime as dt
+import hashlib, hmac, json, secrets, sqlite3
+from urllib.parse import urlsplit
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import FileResponse
+from pathlib import Path
+from . import store, runtime, custom
+
+router=APIRouter()
+COOKIE='finboard_admin'
+
+def password_hash(password):
+    salt=secrets.token_hex(16)
+    digest=hashlib.scrypt(password.encode(),salt=bytes.fromhex(salt),n=16384,r=8,p=1).hex()
+    return salt+':'+digest
+
+def password_ok(password,stored):
+    try:
+        salt,digest=stored.split(':')
+        return hmac.compare_digest(hashlib.scrypt(password.encode(),salt=bytes.fromhex(salt),n=16384,r=8,p=1).hex(),digest)
+    except (ValueError,TypeError):return False
+
+def init():
+    with store.session() as db:
+        db.executescript('''
+        CREATE TABLE IF NOT EXISTS admin_account(id INTEGER PRIMARY KEY CHECK(id=1),username TEXT NOT NULL,password TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS admin_sessions(token TEXT PRIMARY KEY,csrf TEXT NOT NULL,expires TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS admin_attempts(ip TEXT NOT NULL,stamp TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS admin_attempt_stamp ON admin_attempts(stamp);
+        ''')
+        if not db.execute('SELECT 1 FROM admin_account WHERE id=1').fetchone():
+            db.execute('INSERT OR IGNORE INTO admin_account VALUES(1,?,?)',('admin',password_hash('admin123')))
+    runtime.cipher()
+
+def same_origin(request):
+    origin=request.headers.get('origin','')
+    scheme=request.headers.get('x-forwarded-proto',request.url.scheme)
+    if origin!=scheme+'://'+request.headers.get('host',''):raise HTTPException(403,'请求来源无效')
+
+def auth(request:Request):
+    token=request.cookies.get(COOKIE,'')
+    digest=hashlib.sha256(token.encode()).hexdigest()
+    with store.session() as db:
+        row=db.execute('SELECT * FROM admin_sessions WHERE token=? AND expires>?',(digest,store.now())).fetchone()
+    if not row:raise HTTPException(401,'请登录管理后台')
+    if request.method not in ('GET','HEAD'):
+        same_origin(request)
+        if not hmac.compare_digest(request.headers.get('x-csrf-token',''),row['csrf']):raise HTTPException(403,'请求校验失败，请刷新重试')
+    return dict(row)
+
+async def body(request):
+    raw=await request.body()
+    if len(raw)>65536:raise HTTPException(413,'配置内容过大')
+    try:
+        value=json.loads(raw)
+        if not isinstance(value,dict):raise ValueError()
+        return value
+    except (ValueError,TypeError):raise HTTPException(422,'请输入有效 JSON 配置')
+
+def checked(function,*args,**kwargs):
+    try:return function(*args,**kwargs)
+    except (ValueError,TypeError,KeyError,OverflowError,IndexError) as error:
+        raise HTTPException(422,str(error)[:180])
+
+@router.get('/admin',include_in_schema=False)
+@router.get('/admin/',include_in_schema=False)
+def page():return FileResponse(Path(__file__).resolve().parents[1]/'static'/'admin.html',headers={'Cache-Control':'no-store'})
+
+@router.post('/api/admin/login')
+async def login(request:Request,response:Response):
+    same_origin(request)
+    data=await body(request)
+    username=str(data.get('username',''));password=str(data.get('password',''))
+    if len(username)>64 or len(password)>256:raise HTTPException(422,'账号或密码过长')
+    ip=request.client.host if request.client else 'unknown'
+    # Uvicorn accepts forwarding only from the local reverse proxy.
+    cutoff=(dt.datetime.now(store.UTC)-dt.timedelta(minutes=15)).isoformat(timespec='seconds')
+    with store.session() as db:
+        db.execute('BEGIN IMMEDIATE')
+        db.execute('DELETE FROM admin_attempts WHERE stamp<?',(cutoff,))
+        if db.execute('SELECT count(*) FROM admin_attempts WHERE ip=?',(ip,)).fetchone()[0]>=5:raise HTTPException(429,'登录失败次数过多，请 15 分钟后重试')
+        account=db.execute('SELECT * FROM admin_account WHERE id=1').fetchone()
+        valid=password_ok(password,account['password']) and hmac.compare_digest(username.encode(),account['username'].encode())
+        if not valid:db.execute('INSERT INTO admin_attempts VALUES(?,?)',(ip,store.now()))
+        else:
+            db.execute('DELETE FROM admin_attempts WHERE ip=?',(ip,))
+            db.execute('DELETE FROM admin_sessions WHERE expires<=?',(store.now(),))
+            token=secrets.token_urlsafe(32);csrf=secrets.token_urlsafe(24)
+            expires=(dt.datetime.now(store.UTC)+dt.timedelta(hours=12)).isoformat(timespec='seconds')
+            db.execute('INSERT INTO admin_sessions VALUES(?,?,?)',(hashlib.sha256(token.encode()).hexdigest(),csrf,expires))
+    if not valid:raise HTTPException(401,'账号或密码错误')
+    response.set_cookie(COOKIE,token,max_age=43200,httponly=True,samesite='strict',secure=request.headers.get('x-forwarded-proto',request.url.scheme)=='https',path='/')
+    return {'username':username,'csrf':csrf}
+
+@router.get('/api/admin/session')
+def session(user=Depends(auth)):
+    with store.session() as db:account=db.execute('SELECT username FROM admin_account WHERE id=1').fetchone()
+    return {'username':account['username'],'csrf':user['csrf']}
+
+@router.post('/api/admin/logout')
+def logout(response:Response,user=Depends(auth)):
+    with store.session() as db:db.execute('DELETE FROM admin_sessions WHERE token=?',(user['token'],))
+    response.delete_cookie(COOKIE,path='/')
+    return {'ok':True}
+
+def view(config,db):
+    from .catalog import registry
+    from .worker import tasks
+    from .engine import SECTORS
+    model=runtime.model(config)
+    model.pop('api_key')
+    model['key_configured']=bool(runtime.secret('ai_key',config))
+    last={row['name']:dict(row) for row in db.execute('SELECT * FROM jobs')}
+    sources=[]
+    for task in tasks(config):
+        detail=last.get(task.key,{})
+        sources.append({'key':task.key,'name':task.name,'interval':task.every,'enabled':task.enabled,
+            'desired_enabled':config.get('sources',{}).get(task.key,{}).get('enabled',task.enabled if task.key.startswith('custom_') else True),
+            'configured':task.key not in ('alpaca','alpaca_live') or bool(runtime.secret('alpaca_key',config) and runtime.secret('alpaca_secret',config)),
+            **{k:detail.get(k) for k in ('checked','success','error','failures')}})
+    customs=[]
+    for source in config.get('custom_sources',[]):
+        customs.append({k:v for k,v in source.items() if k!='auth_secret'}|{'key_configured':bool(source.get('auth_secret'))})
+    ai_job=last.get('event_translation',{})
+    check=db.execute('SELECT stamp,status FROM checks ORDER BY id DESC LIMIT 1').fetchone()
+    return {'interval':int(store.setting(db,'interval',30)),'ai':model,
+        'prompts':{'research':runtime.prompt('research',config),'translation':runtime.prompt('translation',config)},
+        'defaults':{'prompts':{'research':runtime.DEFAULT_RESEARCH,'translation':runtime.DEFAULT_TRANSLATION},'tickers':runtime.DEFAULT_TICKERS},
+        'tickers':config.get('tickers',runtime.DEFAULT_TICKERS),
+        'series':[{'key':key,'name':s.name,'group':s.group,'unit':s.unit} for key,s in registry(db,config).items()],
+        'sources':sources,'custom_sources':customs,'groups':list(custom.MARKET_GROUP_ORDER),
+        'sectors':[{'key':s.key,'name':s.name} for s in SECTORS],
+        'alpaca':{'key_configured':bool(runtime.secret('alpaca_key',config)),'secret_configured':bool(runtime.secret('alpaca_secret',config))},
+        'ai_status':dict(check) if check else None,'translation_status':{k:ai_job.get(k) for k in ('checked','success','error','failures')}}
+
+@router.get('/api/admin/config')
+def config_get(user=Depends(auth)):
+    with store.session() as db:return view(runtime.read(db),db)
+
+def apply_settings(data,config,db):
+    changed=False
+    if 'interval' in data:
+        if data['interval'] not in (30,60):raise ValueError('检查频率请选择 30 或 60 分钟')
+        store.set_setting(db,'interval',data['interval'])
+    if 'ai' in data:
+        ai=data['ai'];previous=runtime.model(config)
+        saved={key:str(ai.get(key,previous[key])).strip() for key in ('name','base_url','model')}
+        saved['enabled']=bool(ai.get('enabled',previous['enabled']))
+        if not saved['name'] or not saved['model'] or len(saved['model'])>150 or len(saved['name'])>80:raise ValueError('服务名称和模型不能为空')
+        if saved['base_url']:
+            p=urlsplit(saved['base_url'])
+            if p.scheme!='https' or not p.hostname or p.username or p.password or p.query or p.fragment:raise ValueError('大模型 API 必须为 HTTPS 地址')
+            if len(saved['base_url'])>2048:raise ValueError('API 地址过长')
+        token=str(ai.get('api_key','')).strip()
+        if len(token)>4096 or '\r' in token or '\n' in token:raise ValueError('API 密钥无效')
+        if urlsplit(saved['base_url']).netloc.lower()!=urlsplit(previous['base_url']).netloc.lower() and not token and not ai.get('clear_key') and runtime.secret('ai_key',config):raise ValueError('更换 API 域名时请重新填写密钥')
+        if token:config.setdefault('secrets',{})['ai_key']=runtime.seal(token)
+        if ai.get('clear_key'):config.setdefault('secrets',{})['ai_key']=''
+        changed=saved!={k:previous[k] for k in saved} or bool(token) or bool(ai.get('clear_key'))
+        config['ai']=saved
+    if 'prompts' in data:
+        prompts=data['prompts']
+        for key in ('research','translation'):
+            if key in prompts:
+                text=str(prompts[key]).strip()
+                if not text or len(text)>12000:raise ValueError('提示词须为 1 至 12000 字')
+                if key=='research' and text!=runtime.prompt(key,config):changed=True
+                config.setdefault('prompts',{})[key]=text
+    if 'tickers' in data:
+        from .catalog import registry
+        keys=data['tickers'];available=registry(db,config)
+        if not isinstance(keys,list) or len(keys)>100 or len(set(keys))!=len(keys) or any(key not in available for key in keys):raise ValueError('图卡列表含无效或重复指标')
+        config['tickers']=keys
+    if 'sources' in data:
+        from .worker import tasks
+        allowed={task.key for task in tasks(config) if not task.key.startswith('custom_')}
+        for item in data['sources']:
+            if item['key'] not in allowed:raise ValueError('数据源无效')
+            interval=int(item['interval'])
+            if interval<5 or interval>10080 or interval%5:raise ValueError('采集间隔为 5 至 10080 分钟，且为 5 的倍数')
+            config.setdefault('sources',{})[item['key']]={'enabled':bool(item['enabled']),'interval':interval}
+    if 'alpaca' in data:
+        for name in ('key','secret'):
+            value=str(data['alpaca'].get(name,'')).strip()
+            if len(value)>4096 or '\r' in value or '\n' in value:raise ValueError('凭据无效')
+            if value:config.setdefault('secrets',{})['alpaca_'+name]=runtime.seal(value)
+            if data['alpaca'].get('clear_'+name):config.setdefault('secrets',{})['alpaca_'+name]=''
+    if changed:config['analysis_revision']=secrets.token_hex(8)
+    runtime.write(db,config)
+
+@router.put('/api/admin/config')
+async def config_put(request:Request,user=Depends(auth)):
+    data=await body(request)
+    with store.session() as db:
+        db.execute('BEGIN IMMEDIATE')
+        checked(apply_settings,data,runtime.read(db),db)
+    return {'ok':True}
+
+async def source_input(request,existing=None):
+    data=await body(request)
+    value=checked(custom.validate,data,(existing or {}).get('key','preview'))
+    token=str(data.get('api_key','')).strip()
+    if len(token)>4096 or '\r' in token or '\n' in token:raise HTTPException(422,'接口密钥无效')
+    if existing and existing.get('auth_secret'):
+        old=(urlsplit(existing['url']).hostname,existing.get('auth_type'),existing.get('auth_name'))
+        new=(urlsplit(value['url']).hostname,value['auth_type'],value['auth_name'])
+        if old!=new and not token and value['auth_type']!='none':raise HTTPException(422,'更换接口域名或认证方式时请重新填写密钥')
+        if old==new:value['auth_secret']=existing['auth_secret']
+    if token:value['auth_secret']=runtime.seal(token)
+    if data.get('clear_key'):value.pop('auth_secret',None)
+    if value['auth_type']=='none':value.pop('auth_secret',None)
+    return value
+
+@router.post('/api/admin/sources/preview')
+async def preview(request:Request,user=Depends(auth)):
+    # Saved credentials are looked up only by the source ID, never returned to the client.
+    raw=await body(request);existing=None
+    if raw.get('key'):
+        existing=next((x for x in runtime.read().get('custom_sources',[]) if x['key']==raw['key']),None)
+    config=await source_input(request,existing)
+    import asyncio
+    try:
+        rows,_=await asyncio.to_thread(custom.fetch,config)
+        return {'count':len(rows),'points':[{'period':r[1],'value':r[2]} for r in rows[-10:]]}
+    except Exception:raise HTTPException(422,'预览失败：请检查公网 HTTPS 地址、认证和字段映射；响应须为有效 JSON，且不超过 2 MB')
+
+@router.post('/api/admin/sources')
+async def create_source(request:Request,user=Depends(auth)):
+    value=await source_input(request)
+    value['key']='custom_'+secrets.token_hex(6)
+    if value['enabled'] and value['auth_type']!='none' and not value.get('auth_secret'):raise HTTPException(422,'请先配置接口密钥')
+    with store.session() as db:
+        db.execute('BEGIN IMMEDIATE');config=runtime.read(db)
+        if len(config.get('custom_sources',[]))>=100:raise HTTPException(422,'最多配置 100 个自定义数据源')
+        config.setdefault('custom_sources',[]).append(value)
+        config['analysis_revision']=secrets.token_hex(8);runtime.write(db,config)
+    return {'key':value['key']}
+
+@router.put('/api/admin/sources/{key}')
+async def update_source(key:str,request:Request,user=Depends(auth)):
+    current=runtime.read();existing=next((x for x in current.get('custom_sources',[]) if x['key']==key),None)
+    if not existing:raise HTTPException(404,'数据源不存在')
+    value=await source_input(request,existing)
+    if value['enabled'] and value['auth_type']!='none' and not value.get('auth_secret'):raise HTTPException(422,'请先配置接口密钥')
+    with store.session() as db:
+        db.execute('BEGIN IMMEDIATE');config=runtime.read(db)
+        config['custom_sources']=[value if x['key']==key else x for x in config.get('custom_sources',[])]
+        config['analysis_revision']=secrets.token_hex(8);runtime.write(db,config)
+    return {'ok':True}
+
+@router.post('/api/admin/account')
+async def account(request:Request,response:Response,user=Depends(auth)):
+    data=await body(request);username=str(data.get('username','')).strip();password=str(data.get('password',''))
+    if not 1<=len(username)<=64 or not 8<=len(password)<=256:raise HTTPException(422,'用户名为 1 至 64 字，密码为 8 至 256 字')
+    with store.session() as db:
+        db.execute('BEGIN IMMEDIATE');row=db.execute('SELECT * FROM admin_account WHERE id=1').fetchone()
+        if not password_ok(str(data.get('current_password','')),row['password']):raise HTTPException(403,'当前密码不正确')
+        db.execute('UPDATE admin_account SET username=?,password=? WHERE id=1',(username,password_hash(password)))
+        db.execute('DELETE FROM admin_sessions')
+    response.delete_cookie(COOKIE,path='/')
+    return {'ok':True}

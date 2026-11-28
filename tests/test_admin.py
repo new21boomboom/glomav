@@ -1,0 +1,176 @@
+import datetime as dt
+import json, os, tempfile, unittest
+from unittest.mock import patch, Mock
+from fastapi.testclient import TestClient
+from api import store, runtime, custom, engine
+from api.web import app
+
+class AdminTests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory()
+        self.env=patch.dict(os.environ,{'FINBOARD_DB':self.temp.name+'/board.sqlite','FINBOARD_AI_BASE_URL':'https://model.example/v1','FINBOARD_AI_MODEL':'example-model','FINBOARD_AI_API_KEY':'private-original-key','APCA_API_KEY_ID':'','APCA_API_SECRET_KEY':''})
+        self.env.start();self.client=TestClient(app);self.client.__enter__()
+        self.headers={'Origin':'http://testserver'}
+    def tearDown(self):
+        self.client.__exit__(None,None,None);self.env.stop();self.temp.cleanup()
+    def login(self):
+        result=self.client.post('/api/admin/login',json={'username':'admin','password':'admin123'},headers=self.headers)
+        self.assertEqual(result.status_code,200,result.text)
+        self.headers['X-CSRF-Token']=result.json()['csrf']
+        return result
+    def save(self,data):return self.client.put('/api/admin/config',json=data,headers=self.headers)
+    def source(self,**kwargs):
+        return {'name':'自定义测试指标','url':'https://quotes.example/history','records_path':'data','date_path':'date','value_path':'close','group':'美国股市','unit':'点','freq':'日线','interval':60,'date_format':'iso','params':{},'auth_type':'none','auth_name':'','enabled':True,'sectors':['us'],'fresh_days':6,**kwargs}
+
+    def test_overview_includes_upcoming_calendar_within_seven_days(self):
+        from api.timing import CN
+        today=dt.datetime.now(CN).date()
+        inside=(today+dt.timedelta(days=7)).isoformat()+'T09:30:00+08:00'
+        outside=(today+dt.timedelta(days=8)).isoformat()+'T09:30:00+08:00'
+        with store.session() as db:
+            for fingerprint, stamp in [('calendar-inside',inside),('calendar-outside',outside)]:
+                db.execute("INSERT INTO events(fingerprint,title,title_zh,stamp,source,url,kind,topic,seen) VALUES(?,?,?,?,?,?,?,?,?)",(fingerprint,'重要数据','重要数据',stamp,'测试来源','https://example.com','calendar','美国数据','2026-11-28T00:00:00+00:00'))
+        response=self.client.get('/api/overview')
+        self.assertEqual(response.status_code,200)
+        calendar=response.json()['calendar']
+        self.assertTrue(any(event['fingerprint']=='calendar-inside' for event in calendar))
+        self.assertFalse(any(event['fingerprint']=='calendar-outside' for event in calendar))
+
+    def test_authentication_csrf_and_public_settings_removed(self):
+        self.assertEqual(self.client.get('/api/admin/config').status_code,401)
+        self.assertEqual(self.client.post('/api/settings',json={'interval':60},headers=self.headers).status_code,404)
+        self.login()
+        self.assertEqual(self.client.put('/api/admin/config',json={'interval':60},headers={'Origin':'http://testserver'}).status_code,403)
+        self.assertEqual(self.client.put('/api/admin/config',json={'interval':60},headers={'Origin':'https://other.example','X-CSRF-Token':self.headers['X-CSRF-Token']}).status_code,403)
+        self.assertEqual(self.save({'interval':60}).status_code,200)
+        self.assertEqual(self.client.get('/api/admin/config').json()['interval'],60)
+
+    def test_cookie_password_hash_and_logout(self):
+        result=self.login();cookie=result.headers['set-cookie']
+        self.assertIn('HttpOnly',cookie);self.assertIn('SameSite=strict',cookie)
+        with store.session() as db:
+            row=db.execute('SELECT * FROM admin_account').fetchone()
+            self.assertNotIn('admin123',row['password'])
+        self.assertEqual(self.client.post('/api/admin/logout',json={},headers=self.headers).status_code,200)
+        self.assertEqual(self.client.get('/api/admin/config').status_code,401)
+
+    def test_login_rate_limit(self):
+        for _ in range(5):self.assertEqual(self.client.post('/api/admin/login',json={'username':'admin','password':'wrong'},headers=self.headers).status_code,401)
+        self.assertEqual(self.client.post('/api/admin/login',json={'username':'admin','password':'admin123'},headers=self.headers).status_code,429)
+
+    def test_account_change_invalidates_sessions_and_survives_initialization(self):
+        self.login()
+        data={'username':'管理员','current_password':'bad','password':'new-password123'}
+        self.assertEqual(self.client.post('/api/admin/account',json=data,headers=self.headers).status_code,403)
+        data['current_password']='admin123'
+        self.assertEqual(self.client.post('/api/admin/account',json=data,headers=self.headers).status_code,200)
+        self.assertEqual(self.client.get('/api/admin/config').status_code,401)
+        from api.admin import init
+        init()
+        self.assertEqual(self.client.post('/api/admin/login',json={'username':'管理员','password':'new-password123'},headers=self.headers).status_code,200)
+        self.assertEqual(self.client.post('/api/admin/login',json={'username':'admin','password':'admin123'},headers=self.headers).status_code,401)
+
+    def test_secrets_are_encrypted_and_not_returned(self):
+        self.login()
+        response=self.save({'ai':{'api_key':'new-private-key'},'alpaca':{'key':'alpaca-private-id','secret':'alpaca-private-secret'}})
+        self.assertEqual(response.status_code,200,response.text)
+        payload=self.client.get('/api/admin/config').text
+        for value in ('new-private-key','private-original-key','alpaca-private-id','alpaca-private-secret'):self.assertNotIn(value,payload)
+        with store.session() as db:
+            raw=store.setting(db,'admin_config','');self.assertNotIn('new-private-key',raw)
+        self.assertEqual(runtime.model()['api_key'],'new-private-key')
+        self.assertEqual(runtime.secret('alpaca_key'),'alpaca-private-id')
+        self.assertEqual(self.save({'ai':{'base_url':'https://other.example/v1'}}).status_code,422)
+        self.assertEqual(self.save({'ai':{'api_key':'','name':'renamed'}}).status_code,200)
+        self.assertEqual(runtime.model()['api_key'],'new-private-key')
+        self.assertEqual(self.save({'ai':{'clear_key':True}}).status_code,200)
+        self.assertFalse(runtime.model()['api_key'])
+
+    def test_ticker_selection_order_and_no_public_job_status(self):
+        self.login();self.assertEqual(self.save({'tickers':['vix','real10','csi300']}).status_code,200)
+        result=self.client.get('/api/overview').json()
+        self.assertEqual([x['key'] for x in result['tickers']],['vix','real10','csi300'])
+        self.assertNotIn('interval',result['settings'])
+        self.assertNotIn('jobs',self.client.get('/api/market').json())
+        self.assertEqual(self.save({'tickers':['missing']}).status_code,422)
+        self.assertEqual(self.save({'tickers':['vix','vix']}).status_code,422)
+
+    def test_prompt_and_ai_revision_reach_worker(self):
+        self.login()
+        with store.session() as db:before=engine.effective_signature(engine.snapshot(db))
+        response=self.save({'prompts':{'research':'只使用数据，返回原有结构。'},'ai':{'name':'finboard','model':'new-model'}})
+        self.assertEqual(response.status_code,200,response.text)
+        with store.session() as db:after=engine.effective_signature(engine.snapshot(db))
+        self.assertNotEqual(before,after)
+        self.assertEqual(runtime.prompt('research'),'只使用数据，返回原有结构。')
+        self.assertEqual(runtime.model()['model'],'new-model')
+        self.assertEqual(self.save({'interval':45}).status_code,422)
+
+    def test_root_model_url_and_dynamic_prompt_are_used(self):
+        self.assertEqual(runtime.model_url('https://provider.example'),'https://provider.example/v1/chat/completions')
+        self.assertEqual(runtime.model_url('https://provider.example/v1/'),'https://provider.example/v1/chat/completions')
+        self.assertEqual(runtime.model_url('https://provider.example/v1/chat/completions'),'https://provider.example/v1/chat/completions')
+        self.login();self.assertEqual(self.save({'prompts':{'research':'custom-market-prompt'}}).status_code,200)
+        response=Mock();response.ok=True;response.is_redirect=False
+        response.json.return_value={'choices':[{'message':{'content':json.dumps({'market_summary':'市场等待数据。','sectors':[]},ensure_ascii=False)}}]}
+        with patch('api.engine.requests.post',return_value=response) as post:
+            engine.model_call({'version':'test','sectors':[],'events':[]})
+            self.assertEqual(post.call_args.kwargs['json']['messages'][0]['content'],'custom-market-prompt')
+
+    def test_source_settings_control_collection(self):
+        from api.worker import tasks,collect
+        self.login();self.assertEqual(self.save({'sources':[{'key':'fred','enabled':False,'interval':120}]}).status_code,200)
+        task=next(x for x in tasks() if x.key=='fred')
+        self.assertFalse(task.enabled);self.assertEqual(task.every,120)
+        with patch('api.worker.run_task') as run:
+            collect(True,only=['fred']);run.assert_not_called()
+
+    def test_custom_preview_collect_market_and_ai_evidence(self):
+        from api.worker import tasks,run_task
+        self.login();source=self.source();document={'data':[{'date':dt.datetime.now(store.UTC).date().isoformat(),'close':123.4}]}
+        with patch('api.custom.download',return_value=document):
+            preview=self.client.post('/api/admin/sources/preview',json=source,headers=self.headers)
+            self.assertEqual(preview.status_code,200,preview.text);self.assertEqual(preview.json()['count'],1)
+            with store.session() as db:self.assertEqual(db.execute('SELECT count(*) FROM obs').fetchone()[0],0)
+            created=self.client.post('/api/admin/sources',json=source,headers=self.headers)
+            self.assertEqual(created.status_code,200,created.text);key=created.json()['key']
+            run_task(next(t for t in tasks() if t.key==key),False)
+        with store.session() as db:
+            snapshot=engine.snapshot(db)
+            evidence=next(s for s in snapshot['sectors'] if s['id']=='us')['evidence']
+            self.assertEqual(evidence[key]['value'],123.4)
+        market=self.client.get('/api/market').json()
+        self.assertTrue(any(s['key']==key and s['points'] for s in market['series']))
+        self.assertEqual(self.save({'tickers':[key]}).status_code,200)
+        self.assertEqual(self.client.get('/api/overview').json()['tickers'][0]['key'],key)
+
+    def test_custom_auth_cannot_be_reused_for_new_domain(self):
+        self.login();data=self.source(auth_type='query',auth_name='token',api_key='secret-query-token')
+        result=self.client.post('/api/admin/sources',json=data,headers=self.headers);self.assertEqual(result.status_code,200,result.text)
+        key=result.json()['key'];self.assertNotIn('secret-query-token',self.client.get('/api/admin/config').text)
+        data.pop('api_key');data['url']='https://different.example/history'
+        self.assertEqual(self.client.put('/api/admin/sources/'+key,json=data,headers=self.headers).status_code,422)
+        with store.session() as db:self.assertNotIn('secret-query-token',store.setting(db,'admin_config',''))
+
+    def test_invalid_custom_mapping_and_non_finite_values(self):
+        with self.assertRaises(ValueError):custom.validate(self.source(url='http://quotes.example/data'))
+        with self.assertRaises(ValueError):custom.validate(self.source(interval=7))
+        config=custom.validate(self.source(),key='custom_test')
+        with self.assertRaises(ValueError):custom.parse(config,{'data':[{'date':'bad','close':1}]})
+        with self.assertRaises(ValueError):custom.parse(config,{'data':[{'date':'2026-11-28','close':'NaN'}]})
+        config['date_format']='unix_ms'
+        self.assertEqual(custom.parse(config,{'data':[{'date':0,'close':10}]})[0][1],'1970-01-01T00:00:00+00:00')
+
+    def test_ssrf_dns_rebinding_and_redirect_block(self):
+        config=custom.validate(self.source(),key='custom_test')
+        with patch('api.custom.socket.getaddrinfo',return_value=[(2,1,6,'',('127.0.0.1',443))]):
+            with self.assertRaises(ValueError):custom.download(config)
+        response=Mock(status=302)
+        with patch('api.custom.socket.getaddrinfo',return_value=[(2,1,6,'',('8.8.8.8',443))]),patch('api.custom.urllib3.HTTPSConnectionPool') as pool:
+            pool.return_value.request.return_value=response
+            with self.assertRaises(ValueError):custom.download(config)
+            self.assertEqual(pool.call_args.args[0],'8.8.8.8')
+            self.assertEqual(pool.call_args.kwargs['assert_hostname'],'quotes.example')
+            self.assertFalse(pool.return_value.request.call_args.kwargs['redirect'])
+
+if __name__=='__main__':unittest.main()

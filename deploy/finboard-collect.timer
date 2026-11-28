@@ -1,0 +1,11 @@
+[Unit]
+Description=Collect finance data every five minutes
+
+[Timer]
+OnCalendar=*-*-* *:00/5:00
+AccuracySec=5s
+Persistent=true
+Unit=finboard-worker@collect.service
+
+[Install]
+WantedBy=timers.target

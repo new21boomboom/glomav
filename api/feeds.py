@@ -1,0 +1,504 @@
+from . import runtime
+"""Fetchers return validated observations/events before opening a DB transaction."""
+import ast, datetime as dt, email.utils, io, json, os, re, subprocess, sys, time, unicodedata
+import xml.etree.ElementTree as ET
+from itertools import islice
+from urllib.parse import urljoin,urlparse
+import requests, xlrd, openpyxl
+from bs4 import BeautifulSoup
+from icalendar import Calendar
+from .catalog import BAO, INDEX_QUOTES
+from .store import UTC
+from .timing import CN,NY,clock
+
+BLS='https://api.bls.gov/publicAPI/v2/timeseries/data/'
+NBS='https://www.stats.gov.cn/sj/zxfb/'
+NBS_CALENDAR='https://www.stats.gov.cn/sj/fbrc/bnxxfb/'
+PBC='https://www.pbc.gov.cn/goutongjiaoliu/113456/113469/index.html'
+FED='https://www.federalreserve.gov/feeds/press_all.xml'
+SEC_NEWS='https://www.sec.gov/rss/news/press.xml'
+BOJ_NEWS='https://www.boj.or.jp/en/rss/whatsnew.xml'
+ECB='https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist-90d.xml'
+ECB_CALENDAR='https://www.ecb.europa.eu/press/calendars/mgcgc/html/index.en.html'
+TREAS='https://home.treasury.gov/resource-center/data-chart-center/interest-rates/pages/xml'
+KRAKEN='https://api.kraken.com/0/public/OHLC'
+FED_MPT='https://www.atlantafed.org/research-and-data/data/market-probability-tracker'
+XOOMAR_CALENDAR='https://xoomar.com/api/markets/calendar'
+
+def get(url,**kw):
+    headers={'User-Agent':'Finboard/1.0 (personal market research)'};headers.update(kw.pop('headers',{}))
+    r=requests.get(url,headers=headers,timeout=(5,22),**kw);r.raise_for_status();return r
+
+def obs(key,date,val,url,amount=None,pub=None):return (key,str(date),float(val),url,None if amount is None else float(amount),pub)
+def tag(e):return e.tag.split('}')[-1]
+
+def bao():
+    # BaoStock's socket is process-wide and can block indefinitely.
+    r=subprocess.run([sys.executable,'-m','api.bao'],capture_output=True,text=True,check=True,timeout=85)
+    return json.loads(r.stdout.split('FINBOARD_JSON\n')[-1]),[]
+
+def market_index(key):
+    from zoneinfo import ZoneInfo
+    from urllib.parse import quote
+    import math
+    if key=='hstech':return hang_seng_tech()
+    symbol=INDEX_QUOTES[key][0]
+    url='https://query1.finance.yahoo.com/v8/finance/chart/'+quote(symbol,safe='')
+    data=get(url,params={'range':'1y','interval':'1d'},headers={'User-Agent':'Mozilla/5.0'}).json()
+    result=data['chart']['result'][0];meta=result['meta']
+    if meta.get('symbol')!=symbol or meta.get('instrumentType')!='INDEX':
+        raise ValueError('Expected the requested market index')
+    stamps=result.get('timestamp',[]);values=result['indicators']['quote'][0]['close']
+    if len(stamps)!=len(values):raise ValueError('Index timestamp mismatch')
+    zone=ZoneInfo(meta['exchangeTimezoneName']);rows=[]
+    for stamp,value in zip(stamps,values):
+        if value is None:continue
+        if not math.isfinite(float(value)) or float(value)<=0:raise ValueError('Invalid index value')
+        day=dt.datetime.fromtimestamp(stamp,UTC).astimezone(zone).date()
+        rows.append(obs(key,day,value,url))
+    if len(rows)<61:raise ValueError('Index history incomplete')
+    return rows,[]
+
+def hang_seng_tech():
+    url='https://push2his.eastmoney.com/api/qt/stock/kline/get'
+    data=get(url,params={'secid':'124.HSTECH','klt':101,'fqt':0,'lmt':250,'end':'20500101','fields1':'f1,f2,f3,f4,f5,f6','fields2':'f51,f52,f53,f54,f55,f56'}).json()['data']
+    if data.get('code')!='HSTECH' or data.get('market')!=124 or data.get('name')!='恒生科技指数':
+        raise ValueError('Expected Hang Seng TECH index')
+    rows=[]
+    for line in data.get('klines',[]):
+        day,opening,close,*rest=line.split(',')
+        dt.date.fromisoformat(day)
+        if float(close)<=0:raise ValueError('Invalid index close')
+        rows.append(obs('hstech',day,close,url+'?secid=124.HSTECH'))
+    if len(rows)<61:raise ValueError('Hang Seng TECH history incomplete')
+    return rows,[]
+
+def shfe_gold():
+    from concurrent.futures import ThreadPoolExecutor
+    from . import store
+    # Separate series prevents mixing ETF and futures histories.
+    with store.session() as db:existing=store.history(db,'au_main',130)
+    days=10 if len(existing)>=61 else 210
+    today=dt.datetime.now(CN).date()
+    dates=[today-dt.timedelta(days=i) for i in range(days) if (today-dt.timedelta(days=i)).weekday()<5]
+    def fetch_day(day):
+        url=f'https://www.shfe.com.cn/data/tradedata/future/dailydata/kx{day:%Y%m%d}.dat'
+        try:payload=get(url).json()
+        except (requests.RequestException,ValueError):return None
+        contracts=[x for x in payload.get('o_curinstrument',[]) if str(x.get('PRODUCTID','')).strip()=='au_f' and re.fullmatch(r'\d{4}',str(x.get('DELIVERYMONTH','')).strip()) and float(x.get('CLOSEPRICE') or 0)>0 and float(x.get('VOLUME') or 0)>0]
+        if not contracts:return None
+        main=max(contracts,key=lambda x:(float(x['VOLUME']),float(x.get('OPENINTEREST') or 0)))
+        return obs('au_main',day,main['CLOSEPRICE'],url+'#au'+str(main['DELIVERYMONTH']),main['VOLUME'])
+    with ThreadPoolExecutor(max_workers=6) as pool:rows=[row for row in pool.map(fetch_day,dates) if row]
+    if not rows or (len(existing)<61 and len(rows)<61):raise ValueError('SHFE gold history incomplete')
+    return sorted(rows,key=lambda row:row[1]),[]
+
+def taiwan_index():
+    base='https://www.twse.com.tw/rwd/zh/afterTrading/FMTQIK'
+    current=dt.date.today().replace(day=1);months=[]
+    for offset in range(7):
+        month=(current-dt.timedelta(days=offset*28)).replace(day=1)
+        if month not in months:months.append(month)
+    rows=[]
+    for month in months:
+        payload=get(base,params={'date':month.strftime('%Y%m%d'),'response':'json'}).json()
+        if payload.get('stat')!='OK':continue
+        column=payload['fields'].index('發行量加權股價指數')
+        for record in payload['data']:
+            year,mon,day=map(int,record[0].split('/'))
+            rows.append(obs('taiwan',dt.date(year+1911,mon,day),record[column].replace(',',''),base))
+    if len(rows)<61:raise ValueError('TWSE index history incomplete')
+    return rows,[]
+
+def korea_index():
+    end=dt.date.today();start=end-dt.timedelta(days=240)
+    url='https://api.finance.naver.com/siseJson.naver'
+    response=get(url,params={'symbol':'KOSPI','requestType':'1','startTime':start.strftime('%Y%m%d'),'endTime':end.strftime('%Y%m%d'),'timeframe':'day'})
+    payload=ast.literal_eval(response.content.decode('utf-8-sig').strip())
+    if not isinstance(payload,list) or len(payload)<2 or payload[0][:5]!=['날짜','시가','고가','저가','종가']:
+        raise ValueError('Naver KOSPI response schema changed')
+    rows=[]
+    for record in payload[1:]:
+        if len(record)<5 or not record[0] or record[4] in (None,''):
+            continue
+        day=dt.datetime.strptime(str(record[0]),'%Y%m%d').date()
+        rows.append(obs('kospi',day,record[4],response.url))
+    if len(rows)<61:raise ValueError('Naver KOSPI history incomplete')
+    return rows,[]
+
+def shfe_silver():
+    today=dt.date.today();rows=[]
+    for offset in range(210):
+        day=today-dt.timedelta(days=offset)
+        if day.weekday()>4:continue
+        url=f'https://www.shfe.com.cn/data/tradedata/future/dailydata/kx{day:%Y%m%d}.dat'
+        try:payload=get(url).json()
+        except requests.RequestException:continue
+        contracts=[x for x in payload.get('o_curinstrument',[]) if x.get('PRODUCTID')=='ag_f' and x.get('SETTLEMENTPRICE')]
+        if contracts:
+            main=max(contracts,key=lambda x:x.get('VOLUME') or 0)
+            rows.append(obs('silver',day,main['SETTLEMENTPRICE'],url))
+        if len(rows)>=100:break
+        time.sleep(.08)
+    if len(rows)<61:raise ValueError('SHFE silver history incomplete')
+    return sorted(rows,key=lambda row:row[1]),[]
+
+def kraken(key,interval):
+    r=get(KRAKEN,params={'pair':'XBTUSD' if key=='btc' else 'ETHUSD','interval':interval}); j=r.json()
+    if j['error']:raise ValueError('Kraken response error')
+    bars=next(v for k,v in j['result'].items() if k!='last')[:-1]
+    rows=[]
+    for b in bars[-120:]:
+        t=dt.datetime.fromtimestamp(b[0],UTC); period=t.date() if interval==1440 else (t+dt.timedelta(minutes=5)).isoformat(timespec='seconds')
+        rows.append(obs(key if interval==1440 else key+'_5m',period,b[4],r.url))
+    return rows,[]
+
+def treasury(real):
+    rows=[];today=dt.date.today()
+    for yr in sorted({today.year,(today-dt.timedelta(days=140)).year}):
+        r=get(TREAS,params={'data':'daily_treasury_real_yield_curve' if real else 'daily_treasury_yield_curve','field_tdr_date_value':yr})
+        for entry in ET.fromstring(r.content).iter():
+            if tag(entry)!='properties':continue
+            d={tag(c):c.text for c in entry}; date=(d.get('NEW_DATE') or '')[:10]
+            if date<(today-dt.timedelta(days=150)).isoformat():continue
+            for field,key in ([('TC_10YEAR','real10')] if real else [('BC_2YEAR','us2'),('BC_10YEAR','us10')]):
+                if d.get(field):rows.append(obs(key,date,d[field],r.url))
+    return rows,[]
+
+def fed_probabilities():
+    html=get(FED_MPT).text
+    meeting_match=re.search(r'\bvar\s+contract1_startDate\s*=\s*(\[[^;]+\]);',html)
+    if not meeting_match:raise ValueError('Atlanta Fed MPT meeting date missing')
+    meeting=json.loads(meeting_match.group(1))
+    if not isinstance(meeting,list) or not meeting or not re.fullmatch(r'20\d{2}-\d{2}-\d{2}',meeting[0]):
+        raise ValueError('Atlanta Fed MPT meeting date invalid')
+    rows=[]
+    for series,suffix in (('fed_hike_prob','Hike'),('fed_cut_prob','Cut')):
+        match=re.search(rf'\bvar\s+contract1_Probs{suffix}\s*=\s*(\[[\s\S]*?\]);',html)
+        if not match:raise ValueError(f'Atlanta Fed MPT {suffix} probabilities missing')
+        values=json.loads(match.group(1))
+        if not isinstance(values,list) or not values:raise ValueError(f'Atlanta Fed MPT {suffix} probabilities empty')
+        for entry in values:
+            if not isinstance(entry,list) or len(entry)!=2:raise ValueError('Atlanta Fed MPT probability schema changed')
+            day=dt.date.fromisoformat(entry[0])
+            probability=float(entry[1])
+            if not 0<=probability<=100:raise ValueError('Atlanta Fed MPT probability out of range')
+            rows.append(obs(series,day,probability,FED_MPT,pub=meeting[0]))
+    return rows,[]
+
+
+def fx():
+    root=ET.fromstring(get(ECB).content);rows=[]
+    for e in root.iter():
+        if 'time' not in e.attrib:continue
+        v={c.get('currency'):float(c.get('rate')) for c in e};day=e.get('time')
+        for k,q in [('eurusd',v['USD']),('usdcny',v['CNY']/v['USD']),('usdjpy',v['JPY']/v['USD'])]:rows.append(obs(k,day,q,ECB))
+    return rows,[]
+
+def energy(key,code):
+    u=f'https://www.eia.gov/dnav/pet/hist_xls/{code}.xls'; book=xlrd.open_workbook(file_contents=get(u).content);sh=book.sheet_by_index(1)
+    if str(sh.cell_value(1,1)).upper()!=code[:-1].upper():raise ValueError('EIA series identifier changed')
+    return [obs(key,xlrd.xldate_as_datetime(sh.cell_value(i,0),book.datemode).date(),sh.cell_value(i,1),u) for i in range(max(3,sh.nrows-130),sh.nrows) if sh.cell_type(i,1)==xlrd.XL_CELL_NUMBER],[]
+
+def nav(symbol):
+    u=f'https://www.ssga.com/library-content/products/fund-data/etfs/us/navhist-us-en-{symbol}.xlsx';w=openpyxl.load_workbook(io.BytesIO(get(u).content),read_only=True,data_only=True)
+    try:
+        it=w.active.values;head=list(islice(it,4));
+        if str(head[1][1]).upper()!=symbol.upper() or 'NAV' not in str(head[-1][1]).upper():raise ValueError('NAV header changed')
+        rows=[]
+        for row in islice(it,140):
+            val=row[0];day=val.date() if isinstance(val,dt.datetime) else dt.datetime.strptime(val,'%d-%b-%Y').date()
+            rows.append(obs(symbol+'_nav',day,row[1],u))
+        return rows,[]
+    finally:w.close()
+
+def alpaca(frame):
+    syms=['SPY','QQQ','SOXX','VGK','EWJ','GLD']; t=dt.datetime.now(UTC); daily=frame=='1Day'; last=clock('XNYS')['last']; rows=[]; token=None
+    params={'symbols':','.join(syms),'timeframe':frame,'start':(t-dt.timedelta(days=145 if daily else 4)).date().isoformat(),'feed':'iex','limit':10000,'adjustment':'split'}
+    url='https://data.alpaca.markets/v2/stocks/bars';headers={'APCA-API-KEY-ID':runtime.secret('alpaca_key'),'APCA-API-SECRET-KEY':runtime.secret('alpaca_secret')}
+    while True:
+        j=get(url,headers=headers,params=params).json()
+        for key, bars in j['bars'].items():
+            for b in bars[-130:]:
+                ts=dt.datetime.fromisoformat(b['t'].replace('Z','+00:00')); day=ts.astimezone(NY).date().isoformat();end=ts+dt.timedelta(minutes=5)
+                if daily and day<=(last or ''):rows.append(obs(key,day,b['c'],url))
+                elif not daily and end<=t:rows.append(obs(key+'_5m',end.isoformat(timespec='seconds'),b['c'],url))
+        token=j.get('next_page_token');
+        if not token:break
+        params['page_token']=token
+    return rows,[]
+
+def bls():
+    keys={'CUSR0000SA0':'uscpi','CUSR0000SA0L1E':'uscore','CES0000000001':'jobs','LNS14000000':'unemp'}
+    response=requests.post(BLS,json={'seriesid':list(keys)},timeout=(5,22));response.raise_for_status();payload=response.json()
+    if payload.get('status')!='REQUEST_SUCCEEDED':raise ValueError('BLS quota or service unavailable')
+    rows=[]
+    for series in payload['Results']['series']:
+        code=series['seriesID'];key=keys.get(code)
+        if not key:continue
+        for d in series['data']:
+            if re.fullmatch('M(0[1-9]|1[0-2])',d['period']) and d['value'] not in ('-', '—', ''):
+                rows.append(obs(key,d['year']+'-'+d['period'][1:],d['value'],BLS+code))
+    values={key:{r[1]:r[2] for r in rows if r[0]==key} for key in keys.values()}
+    for source,target in [('uscpi','uscpi_yoy'),('uscore','uscore_yoy')]:
+        for period,value in values[source].items():
+            year,month=map(int,period.split('-'))
+            previous=f'{year-1:04d}-{month:02d}'
+            if previous in values[source]:
+                rows.append(obs(target,period,100*(value/values[source][previous]-1),BLS+next(c for c,k in keys.items() if k==source)))
+    for period,value in values['jobs'].items():
+        year,month=map(int,period.split('-'))
+        previous=f'{year-1:04d}-{12:02d}' if month==1 else f'{year:04d}-{month-1:02d}'
+        if previous in values['jobs']:
+            rows.append(obs('jobs_delta',period,value-values['jobs'][previous],BLS+'CES0000000001'))
+    if set(keys.values())!={r[0] for r in rows if r[0] in keys.values()}:raise ValueError('BLS incomplete response')
+    return rows,[]
+
+def fred():
+    series={'DTWEXBGS':'dollar','VIXCLS':'vix','BAMLH0A0HYM2':'hy_oas'};rows=[]
+    for code,key in series.items():
+        u='https://fred.stlouisfed.org/graph/fredgraph.csv'
+        for line in get(u,params={'id':code,'cosd':(dt.date.today()-dt.timedelta(days=180)).isoformat()}).text.splitlines()[1:]:
+            fields=line.split(',',1)
+            if len(fields)==2 and fields[1] not in ('.','','NA'):
+                rows.append(obs(key,fields[0],fields[1],f'https://fred.stlouisfed.org/series/{code}'))
+    if {r[0] for r in rows}!=set(series.values()):raise ValueError('FRED daily series incomplete')
+    return rows,[]
+
+def bis(region):
+    u=f'https://stats.bis.org/api/v1/data/WS_CBPOL/M.{region}?lastNObservations=36';key='cnrate' if region=='CN' else 'usrate'
+    return [obs(key,x.attrib['TIME_PERIOD'],x.attrib['OBS_VALUE'],u) for x in ET.fromstring(get(u).content).iter() if tag(x)=='Obs' and 'OBS_VALUE' in x.attrib],[]
+
+def hkma():
+    u='https://api.hkma.gov.hk/public/market-data-and-statistics/monthly-statistical-bulletin/financial/capital-market-statistics?pagesize=60'
+    return [obs('hsi',x['end_of_month'],x['eq_mkt_hs_index'],u) for x in get(u).json()['result']['records'] if x['eq_mkt_hs_index'] is not None],[]
+
+def event(title,stamp,source,url,kind='official',topic='宏观政策'):
+    parsed=urlparse(url)
+    if parsed.scheme not in ('https','http') or not parsed.netloc:raise ValueError('invalid event link')
+    return (re.sub(r'\s+',' ',title).strip()[:250],stamp,source,url,kind,topic)
+
+def federal():
+    events=[]
+    for x in ET.fromstring(get(FED).content).iter('item'):
+        d={tag(c):c.text for c in x};title=d['title'];lower=title.lower()
+        if not any(word in lower for word in ('monetary','interest rate','fomc','beige book','inflation','reserve bank operations','financial stability','balance sheet')):continue
+        stamp=email.utils.parsedate_to_datetime(d['pubDate']).astimezone(UTC).isoformat()
+        events.append(event(title,stamp,'美联储',d['link'],topic='美国政策'))
+    return [],events
+
+def nbs_index(url):
+    result={}
+    for a in BeautifulSoup(get(url).content,'html.parser').select('li a[href]'):
+        link=urljoin(url,a['href']); title=a.get('title') or a.get_text(strip=True);day=re.search(r'\b20\d{2}-\d{2}-\d{2}\b',a.parent.get_text(' ',strip=True))
+        if urlparse(link).hostname=='www.stats.gov.cn' and day and title and not title.endswith('...'):
+            result[link]=(title,day.group())
+    if not result:raise ValueError('NBS listing not parsed')
+    return result
+
+NBS_KEYS={'cncpi':'居民消费价格','pmi':'中国采购经理指数运行情况','industry':'规模以上工业增加值','retail':'社会消费品零售总额'}
+
+def chinese_news():
+    events=[event(title,day,'国家统计局',url,topic='中国经济') for url,(title,day) in nbs_index(NBS).items() if any(word in title for word in NBS_KEYS.values()) or '经济运行' in title]
+    return [],events
+
+def pboc_news():
+    events=[]; root=BeautifulSoup(get(PBC).content,'html.parser')
+    for a in root.select('a[href]'):
+        m=re.search(r'/(20\d\d)(\d\d)(\d\d)(\d\d)(\d\d)\d+/index\.html',a['href']);title=a.get_text(' ',strip=True)
+        if m and title and any(k in title for k in ('利率','公告','金融统计','货币政策','金融市场','金融稳定','流动性')):
+            y,mo,d,h,mi=map(int,m.groups()); t=dt.datetime(y,mo,d,h,mi,tzinfo=CN).astimezone(UTC)
+            events.append(event(title,t.isoformat(),'中国人民银行',urljoin(PBC,a['href']),topic='中国政策'))
+    if not events:raise ValueError('PBOC listing not parsed')
+    return [],events
+
+def china_macro(backfill=False):
+    listings={}
+    for url in [NBS]+([urljoin(NBS,f'index_{i}.html') for i in range(1,4)] if backfill else []):listings.update(nbs_index(url))
+    todo={}
+    for url,(title,day) in sorted(listings.items(),key=lambda x:x[1][1],reverse=True):
+        key=next((k for k,v in NBS_KEYS.items() if v in title),None)
+        m=re.search(r'(20\d{2})年(?:\d{1,2}[—–－-])?(\d{1,2})月',title)
+        if key and m:
+            year,month=map(int,m.groups());todo.setdefault((key,year,month),(url,title,day))
+    rows=[]
+    for (key,year,month),(url,title,day) in todo.items():
+        text=title
+        if key in ('pmi','retail'):
+            root=BeautifulSoup(get(url).content,'html.parser');body=root.select_one('.TRS_Editor, .trs_editor, .TRS_UEDITOR, #zoom, .article-content')
+            if not body:continue
+            text=re.sub(r'\s+','',unicodedata.normalize('NFKC',body.get_text(' ',strip=True)))
+        expr={'cncpi':r'同比(上涨|下降)(\d+(?:\.\d+)?)%', 'industry':r'(增长|下降)(\d+(?:\.\d+)?)%', 'pmi':r'制造业采购经理指数\(PMI\)为(\d+(?:\.\d+)?)%', 'retail':rf'(?<![0-9—–－-]){month}月份[,，]?社会消费品零售总额[\d.]+亿元[,，]?同比(增长|下降)(\d+(?:\.\d+)?)%'}[key]
+        m=re.search(expr,text)
+        if key=='cncpi' and '同比持平' in text:value=0
+        elif m:value=float(m.groups()[-1])*(-1 if m.group(1)=='下降' else 1)
+        else:continue
+        # A combined January–February bulletin is not a February-only observation.
+        if key=='industry' and re.search(r'年\d+[—–－-]\d+月',title):continue
+        rows.append(obs(key,f'{year}-{month:02}',value,url,pub=day))
+    if not rows:raise ValueError('NBS indicators not parsed')
+    return rows,[]
+
+def bls_calendar():
+    u='https://www.bls.gov/schedule/news_release/bls.ics';events=[]; today=dt.datetime.now(UTC).date()
+    for x in Calendar.from_ical(get(u).content).walk('VEVENT'):
+        title=str(x.get('SUMMARY',''));begin=x.decoded('DTSTART');date=begin.date() if isinstance(begin,dt.datetime) else begin
+        if not today<=date<=today+dt.timedelta(days=35):continue
+        if not any(k in title for k in ('Employment Situation','Consumer Price Index','Job Openings','Producer Price Index')):continue
+        stamp=begin.astimezone(UTC).isoformat() if isinstance(begin,dt.datetime) else begin.isoformat()
+        link=str(x.get('URL') or 'https://www.bls.gov/schedule/news_release/');events.append(event(title,stamp,'美国 BLS',link,'calendar','美国数据'))
+    return [],events
+
+def parse_xoomar_calendar(payload,today=None):
+    rows=payload.get('data') if isinstance(payload,dict) else None
+    if not isinstance(rows,list):raise ValueError('XOOMAR calendar response missing data')
+    today=today or dt.datetime.now(UTC).date();end=today+dt.timedelta(days=35);events=[]
+    agencies={'bea':'BEA','bls':'BLS','census':'美国人口普查局','dol':'美国劳工统计局','fed':'美联储','treasury':'美国财政部'}
+    for row in rows:
+        if not isinstance(row,dict) or row.get('importance') not in ('high','med','medium'):continue
+        agency=row.get('source');title=row.get('eventName');scheduled=row.get('scheduledAt');url=row.get('canonicalUrl')
+        if agency not in agencies or not isinstance(title,str) or not title.strip() or not isinstance(scheduled,str):continue
+        try:stamp=dt.datetime.fromisoformat(scheduled.replace('Z','+00:00'))
+        except ValueError:continue
+        if stamp.tzinfo is None:continue
+        if not today<=stamp.astimezone(UTC).date()<=end:continue
+        if not isinstance(url,str):continue
+        parsed=urlparse(url)
+        if parsed.scheme!='https' or parsed.hostname!='xoomar.com':continue
+        period=row.get('periodLabel')
+        if isinstance(period,str) and period.strip():title=f'{title.strip()} · {period.strip()}'
+        events.append(event(title,stamp.astimezone(UTC).isoformat(),f'XOOMAR · {agencies[agency]}',url,'calendar','美国政策' if agency=='fed' else '美国数据'))
+    return events
+
+def xoomar_calendar():
+    key=os.getenv('XOOMAR_API_KEY','').strip()
+    headers={'X-API-Key':key} if key else {}
+    payload=get(XOOMAR_CALENDAR,headers=headers).json()
+    return [],parse_xoomar_calendar(payload)
+
+def parse_nbs_calendar(content,today=None):
+    soup=BeautifulSoup(content,'html.parser');text=soup.get_text(' ',strip=True)
+    year_match=re.search(r'(20\d{2})年国家统计局主要统计信息发布日程表',text)
+    table=next((t for t in soup.find_all('table') if '序号' in t.get_text() and '12月' in t.get_text()),None)
+    if not year_match or not table:raise ValueError('NBS release calendar not parsed')
+    year=int(year_match.group(1));today=today or dt.datetime.now(CN).date();end=today+dt.timedelta(days=180)
+    weekdays='一二三四五六日';items=[]
+    for row in table.find_all('tr'):
+        cells=row.find_all(['td','th'],recursive=False)
+        if len(cells)!=14 or not re.fullmatch(r'\d+',cells[0].get_text(strip=True)):continue
+        title=cells[1].get_text(' ',strip=True)
+        scheduled=[]
+        for month,cell in enumerate(cells[2:],1):
+            dates=re.findall(r'(?<!\d)(\d{1,2})/([一二三四五六日])',cell.get_text(' ',strip=True))
+            if dates:scheduled.append((month,dates))
+        time_row=row.find_next_sibling('tr')
+        times=re.findall(r'\b(\d{1,2}:\d{2})\b',time_row.get_text(' ',strip=True)) if time_row else []
+        if len(times)!=len(scheduled):raise ValueError(f'NBS calendar time mismatch: {title}')
+        for (month,dates),time in zip(scheduled,times):
+            hour,minute=map(int,time.split(':'))
+            for day,weekday in dates:
+                date=dt.date(year,month,int(day))
+                if weekdays[date.weekday()]!=weekday:raise ValueError(f'NBS calendar weekday mismatch: {title}')
+                if not today<=date<=end:continue
+                stamp=dt.datetime(year,month,int(day),hour,minute,tzinfo=CN).isoformat()
+                items.append(event(f'{title} · {year}年{month}月发布',stamp,'国家统计局',NBS_CALENDAR,'calendar','中国数据'))
+    if not items:raise ValueError('NBS release calendar has no upcoming dates')
+    return items
+
+def nbs_calendar():
+    return [],parse_nbs_calendar(get(NBS_CALENDAR).content)
+
+def parse_ecb_calendar(content,today=None):
+    soup=BeautifulSoup(content,'html.parser');listing=soup.select_one('.definition-list dl')
+    if not listing:raise ValueError('ECB meeting calendar not parsed')
+    today=today or dt.datetime.now(CN).date();end=today+dt.timedelta(days=180);items=[]
+    for date_node in listing.find_all('dt',recursive=False):
+        detail=date_node.find_next_sibling('dd')
+        if not detail:continue
+        description=detail.get_text(' ',strip=True)
+        if 'non-monetary policy meeting' in description.lower() or 'monetary policy meeting' not in description.lower():continue
+        try:date=dt.datetime.strptime(date_node.get_text(' ',strip=True),'%d/%m/%Y').date()
+        except ValueError:continue
+        if not today<=date<=end:continue
+        day=re.search(r'\(Day (\d+)\)',description,re.I)
+        part=f'第{day.group(1)}日' if day else '会议日'
+        press='，含新闻发布会' if 'followed by press conference' in description.lower() else ''
+        title=f'欧洲央行管理委员会货币政策会议 · {date.isoformat()}（{part}{press}）'
+        items.append(event(title,date.isoformat(),'欧洲央行',ECB_CALENDAR,'calendar','欧洲政策'))
+    if not items:raise ValueError('ECB calendar has no upcoming monetary policy dates')
+    return items
+
+def ecb_calendar():
+    return [],parse_ecb_calendar(get(ECB_CALENDAR).content)
+
+def gdelt():
+    url='https://api.gdeltproject.org/api/v2/doc/doc';j=get(url,params={'query':'("federal reserve" OR "central bank" OR "oil prices") (inflation OR markets OR rates)','mode':'artlist','maxrecords':20,'format':'json','timespan':'24h','sort':'datedesc'}).json()
+    return [],[event(x['title'],dt.datetime.strptime(x['seendate'],'%Y%m%dT%H%M%SZ').replace(tzinfo=UTC).isoformat(),x.get('domain','GDELT'),x['url'],'media','全球市场') for x in j.get('articles',[]) if x.get('title')]
+
+def google_news():
+    queries=(
+        ('"Federal Reserve" OR inflation OR Treasury OR markets when:1d','en-US','US','US:en','English media','美国与全球市场'),
+        ('中国人民银行 OR 国家统计局 OR 中国经济 OR A股 OR 港股 when:1d','zh-CN','CN','CN:zh-Hans','中文媒体','中国市场'),
+    )
+    items=[]
+    for query,language,country,edition,fallback,topic in queries:
+        url='https://news.google.com/rss/search'
+        root=ET.fromstring(get(url,params={'q':query,'hl':language,'gl':country,'ceid':edition}).content)
+        for item in root.iter('item'):
+            fields={tag(child):child.text for child in item}
+            if not fields.get('title') or not fields.get('link') or not fields.get('pubDate'):continue
+            stamp=email.utils.parsedate_to_datetime(fields['pubDate']).astimezone(UTC).isoformat()
+            publisher=next((c.text for c in item if tag(c)=='source' and c.text),fallback)
+            items.append(event(fields['title'],stamp,publisher,fields['link'],'media',topic))
+    if not items:raise ValueError('news feeds returned no items')
+    return [],items
+
+
+
+def ecb_news():
+    url='https://www.ecb.europa.eu/rss/press.html';items=[]
+    for entry in ET.fromstring(get(url).content).iter('item'):
+        d={tag(child):child.text for child in entry};title=d['title']
+        if not any(x in title.lower() for x in ('monetary','rate','inflation','financial stability','economic outlook','bank lending')):continue
+        stamp=email.utils.parsedate_to_datetime(d['pubDate']).astimezone(UTC).isoformat()
+        items.append(event(title,stamp,'欧洲央行',d['link'],topic='欧洲政策'))
+    return [],items
+
+def official_rss(url,source,topic,keywords):
+    items=[]
+    for entry in ET.fromstring(get(url).content).iter('item'):
+        fields={tag(child):child.text for child in entry}
+        title=(fields.get('title') or '').strip()
+        if not title or not fields.get('link') or not fields.get('pubDate') or not any(word in title.lower() for word in keywords):continue
+        stamp=email.utils.parsedate_to_datetime(fields['pubDate']).astimezone(UTC).isoformat()
+        items.append(event(title,stamp,source,fields['link'],topic=topic))
+    if not items:raise ValueError(f'{source} RSS contained no relevant announcements')
+    return [],items
+
+def sec_news():
+    return official_rss(SEC_NEWS,'美国证券交易委员会','美国市场监管',(
+        'market','trading','securities','financial','capital','fund','crypto','investment','rule','exchange','credit','disclosure','broker','dealer','asset','audit trail','corporate',
+    ))
+
+def boj_news():
+    return official_rss(BOJ_NEWS,'日本银行','日本政策与经济',(
+        'monetary','outlook','price','economic','financial','market','rate','government bond','inflation','business conditions','minutes','statement','report','gdp',
+    ))
+
+
+def fed_calendar():
+    url='https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm';soup=BeautifulSoup(get(url).content,'html.parser');items=[]
+    today=dt.datetime.now(NY).date()
+    for meeting in soup.select('.fomc-meeting'):
+        parent=meeting.find_parent(class_='panel'); heading=parent.select_one('.panel-heading') if parent else None
+        year=re.search(r'\b20\d{2}\b',heading.get_text(' ',strip=True)) if heading else None
+        month=meeting.select_one('.fomc-meeting__month'); dates=meeting.select_one('.fomc-meeting__date')
+        if not (year and month and dates):continue
+        months=re.findall(r'[A-Za-z]+',month.get_text(' ',strip=True));days=re.findall(r'\d{1,2}',dates.get_text(' ',strip=True))
+        if not (months and days):continue
+        try: day=dt.datetime.strptime(f'{year.group()} {months[-1][:3]} {days[-1]}','%Y %b %d').date()
+        except ValueError:continue
+        if today<=day<=today+dt.timedelta(days=35):
+            items.append(event(f'FOMC 会议末日 · {day:%m月%d日}',day.isoformat(),'美联储',url,'calendar','美国政策'))
+    return [],items
+

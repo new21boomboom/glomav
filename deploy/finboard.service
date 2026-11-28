@@ -1,0 +1,22 @@
+[Unit]
+Description=Finboard private dashboard
+After=network.target
+
+[Service]
+Type=simple
+User=finboard
+Group=finboard
+WorkingDirectory=/opt/finboard
+EnvironmentFile=/etc/finboard/finboard.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/finboard/venv/bin/uvicorn api.web:app --host 127.0.0.1 --port 18789
+Restart=on-failure
+RestartSec=4
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/finboard
+
+[Install]
+WantedBy=multi-user.target

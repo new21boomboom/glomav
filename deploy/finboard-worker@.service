@@ -1,0 +1,19 @@
+[Unit]
+Description=Finboard %i worker
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=finboard
+Group=finboard
+WorkingDirectory=/opt/finboard
+EnvironmentFile=/etc/finboard/finboard.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/finboard/venv/bin/python -m api.worker %i
+TimeoutStartSec=240
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/finboard

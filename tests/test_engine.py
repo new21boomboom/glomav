@@ -1,0 +1,338 @@
+import unittest
+
+from api.engine import RULE_VERSION, calculate, effective_signature, threshold
+
+
+class RuleTests(unittest.TestCase):
+    def values(self, sequence):
+        return [{'value': value, 'amount': 2_000_000_000 if value > 0 else None} for value in sequence]
+
+    def test_us_rates_use_real_yield_and_include_policy_probability_series(self):
+        from api.engine import SECTORS, labels
+        rates=next(sector for sector in SECTORS if sector.key=='rates')
+        self.assertEqual(rates.primary,('real10',))
+        self.assertEqual(rates.basis,'real_yield')
+        self.assertIn('fed_hike_prob',rates.watched)
+        self.assertIn('fed_cut_prob',rates.watched)
+        self.assertEqual(labels('real_yield'),('实际利率下行','实际利率震荡','实际利率上行'))
+
+    def test_market_summary_appends_actual_yield_and_same_meeting_policy_moves(self):
+        from api.engine import policy_market_summary
+        snap={'sectors':[{'id':'rates','evidence':{
+            'real10':{'value':1.8,'previous':1.85,'previous_period':'2026-11-27'},
+            'fed_hike_prob':{'value':96.9,'previous':97.4,'published':'2026-12-16','previous_period':'2026-11-26'},
+            'fed_cut_prob':{'value':1.4,'previous':1.2,'published':'2026-12-16','previous_period':'2026-11-26'},
+        }}]}
+        result=policy_market_summary(snap,'股票市场走势分化。')
+        self.assertIn('美国10年期实际利率1.80%（较11月27日下降0.05个百分点）',result)
+        self.assertIn('12月16日会议市场隐含加息概率96.9%（较11月26日下降0.5个百分点）',result)
+        self.assertIn('降息概率1.4%（较11月26日上升0.2个百分点）',result)
+        self.assertIn('股票市场走势分化。',result)
+
+    def test_summary_direction_marks_follow_the_main_conclusion(self):
+        from api.engine import summary_directions
+        summary='各股市方向判断以偏弱为主，虽有近期指数反弹，但单日变动不足以确认反转。'
+        marks=summary_directions(summary,[{'quote':'偏弱为主','direction':'down'}])
+        self.assertEqual(marks,[{'quote':'偏弱为主','direction':'down','start':8,'end':12}])
+        self.assertEqual(summary_directions(summary,[{'quote':'黄金走强','direction':'up'}]),[])
+
+    def test_atlanta_fed_mpt_parser_returns_hike_and_cut_history(self):
+        from unittest.mock import patch
+        from api import feeds
+        class Response:
+            text='''var contract1_startDate = ["2026-12-16"];
+            var contract1_ProbsCut = [["2026-11-27",1.4],["2026-11-26",1.2]];
+            var contract1_ProbsHike = [["2026-11-27",96.9],["2026-11-26",97.4]];'''
+        with patch.object(feeds,'get',return_value=Response()):
+            rows,_=feeds.fed_probabilities()
+        values={(key,period):(value,published) for key,period,value,url,amount,published in rows}
+        self.assertEqual(values[('fed_hike_prob','2026-11-27')],(96.9,'2026-12-16'))
+        self.assertEqual(values[('fed_cut_prob','2026-11-26')],(1.2,'2026-12-16'))
+
+    def test_ai_receives_policy_probability_and_same_meeting_change(self):
+        import json,os
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from api.engine import model_call
+        snapshot={'version':RULE_VERSION,'events':[],'sectors':[{
+            'id':'rates','name':'美国利率','focus':'以实际利率判断。',
+            'frames':{'short':{'direction':'实际利率下行'},'swing':{'direction':'实际利率下行'}},
+            'evidence':{
+                'real10':{'id':39,'name':'美国 10 年期实际利率','source':'美国财政部','value':1.8,'unit':'%','period':'2026-11-27','freq':'日度','previous':1.85,'previous_period':'2026-11-26','amount':None},
+                'fed_hike_prob':{'id':40,'name':'美联储会议加息概率','source':'亚特兰大联储 MPT','value':96.9,'unit':'%','period':'2026-11-27','freq':'日度','previous':97.4,'previous_period':'2026-11-26','published':'2026-12-16','amount':None},
+            }}]}
+        answer={'market_summary':'美国 10 年期实际利率回落至 1.8%；12 月 16 日加息概率为 96.9%，较前次下降 0.5 个百分点。','sectors':[{'id':'rates','thesis':'实际利率回落。','counter':'单日变化不代表趋势。','action':'等待下一组数据确认。','refs':[40]}]}
+        response=SimpleNamespace(ok=True,is_redirect=False,raise_for_status=lambda:None,json=lambda:{'choices':[{'message':{'content':json.dumps(answer,ensure_ascii=False)}}]})
+        config={'FINBOARD_AI_BASE_URL':'https://model.example/v1','FINBOARD_AI_MODEL':'test','FINBOARD_AI_API_KEY':'test-key'}
+        with patch.dict(os.environ,config),patch('api.engine.requests.post',return_value=response) as request:
+            model_call(snapshot)
+        sent=json.loads(request.call_args.kwargs['json']['messages'][1]['content'])
+        self.assertEqual(sent['us_policy_expectations'][0],{'type':'加息','meeting_date':'2026-12-16','as_of':'2026-11-27','probability_pct':96.9,'previous_pct':97.4,'previous_as_of':'2026-11-26'})
+        self.assertIn('实际利率',request.call_args.kwargs['json']['messages'][0]['content'])
+
+    def test_requires_two_confirming_observations(self):
+        points = self.values([100] * 21 + [101, 102])
+        first = calculate(points[:-1], 20)
+        second = calculate(points, 20)
+        self.assertEqual((first['side'], first['up']), (0, 1))
+        self.assertEqual((second['side'], second['up']), (1, 2))
+
+    def test_two_inside_observations_clear_established_direction(self):
+        points = self.values([100] * 21 + [101, 102, 100, 100])
+        before = calculate(points[:-2], 20)
+        once_inside = calculate(points[:-1], 20)
+        twice_inside = calculate(points, 20)
+        self.assertEqual(before['side'], 1)
+        self.assertEqual((once_inside['side'], once_inside['inside']), (1, 1))
+        self.assertEqual((twice_inside['side'], twice_inside['up'], twice_inside['down'], twice_inside['inside']), (0, 0, 0, 2))
+
+    def test_yields_use_basis_points_and_keep_native_direction(self):
+        points = self.values([4.0] * 21 + [4.08, 4.12])
+        state = calculate(points, 20, basis='yield')
+        self.assertEqual(state['side'], 1)
+        self.assertAlmostEqual(threshold(20, 4, 'yield'), .025)
+        self.assertEqual(threshold(60, 4, 'yield'), .05)
+
+    def test_inverse_fx_exposes_direction_for_currency_label(self):
+        points = self.values([7.0] * 21 + [6.95, 6.94])
+        self.assertEqual(calculate(points, 20, basis='inverse')['side'], -1)
+
+    def test_price_series_requires_sufficient_history(self):
+        self.assertIsNone(calculate(self.values([100] * 20), 20))
+
+    def test_market_groups_put_stock_markets_first_and_macro_last(self):
+        from api.catalog import MARKET_GROUP_ORDER, SERIES
+        groups=set(item.group for item in SERIES.values())
+        self.assertTrue({'美国股市','中国股市','全球股市','利率','贵金属','外汇','能源','加密货币','宏观'}<=groups)
+        ranks=[MARKET_GROUP_ORDER.index(group) for group in MARKET_GROUP_ORDER if group in groups]
+        self.assertEqual(ranks,sorted(ranks))
+        self.assertLess(ranks.index(MARKET_GROUP_ORDER.index('全球股市')),ranks.index(MARKET_GROUP_ORDER.index('利率')))
+        self.assertEqual(MARKET_GROUP_ORDER[ranks[-1]],'宏观')
+        self.assertEqual(SERIES['kospi'].source,'Naver Finance')
+        self.assertEqual(SERIES['silver'].group,'贵金属')
+        self.assertEqual({SERIES[key].group for key in ('hkfund','hktech','hsi')},{'中国股市'})
+        self.assertEqual({SERIES[key].group for key in ('jp','EWJ','eu','VGK','kospi','taiwan')},{'全球股市'})
+
+    def test_kospi_feed_parses_daily_close_and_rejects_bad_schema(self):
+        import datetime as dt
+        from unittest.mock import patch
+        from api import feeds
+
+        records=[['날짜','시가','고가','저가','종가','거래량']]
+        day=dt.date.today()-dt.timedelta(days=100)
+        while len(records)<62:
+            if day.weekday()<5:records.append([day.strftime('%Y%m%d'),1,2,1,7000+len(records),100])
+            day+=dt.timedelta(days=1)
+        class Response:
+            content=str(records).encode('utf-8')
+            url='https://api.finance.naver.com/siseJson.naver'
+        with patch.object(feeds,'get',return_value=Response()):
+            rows,_=feeds.korea_index()
+        self.assertEqual(len(rows),61)
+        self.assertEqual(rows[-1][0],'kospi')
+        self.assertEqual(rows[-1][2],7061.0)
+
+        class Invalid(Response):
+            content="[['Date','Open','High','Low','Close'],['20261128',1,2,1,7000]]".encode()
+        with patch.object(feeds,'get',return_value=Invalid()):
+            with self.assertRaises(ValueError):feeds.korea_index()
+
+    def test_event_title_translation_requires_complete_chinese_results(self):
+        import json,os
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from api.engine import translate_event_titles
+
+        items=[{'id':3,'title':'Federal Reserve meeting'}, {'id':4,'title':'CPI release'}]
+        answer={'items':[{'id':3,'title_zh':'美联储会议'},{'id':4,'title_zh':'消费者价格指数发布'}]}
+        response=SimpleNamespace(raise_for_status=lambda:None,json=lambda:{'choices':[{'message':{'content':json.dumps(answer,ensure_ascii=False)}}]})
+        config={'FINBOARD_AI_BASE_URL':'https://model.example/v1','FINBOARD_AI_MODEL':'test','FINBOARD_AI_API_KEY':'test-key'}
+        with patch.dict(os.environ,config),patch('api.engine.requests.post',return_value=response):
+            self.assertEqual(translate_event_titles(items),{3:'美联储会议',4:'消费者价格指数发布'})
+        answer['items'].pop()
+        with patch.dict(os.environ,config),patch('api.engine.requests.post',return_value=response):
+            with self.assertRaises(ValueError):translate_event_titles(items)
+
+    def test_volume_confirmation_requires_observed_turnover(self):
+        points = self.values([100] * 21 + [101, 102])
+        points[-1]['amount'] = 0
+        state = calculate(points, 20, volume=True)
+        self.assertEqual((state['side'], state['volume_ok']), (0, False))
+        points[-1]['amount'] = 2_000_000_000
+        state = calculate(points, 20, volume=True)
+        self.assertEqual((state['side'], state['volume_ok']), (1, True))
+
+    def test_signature_ignores_small_intraday_noise(self):
+        base = {'version': RULE_VERSION, 'events': [], 'sectors': [{
+            'id': 'crypto', 'primary': 'btc', 'point': {'id': 1},
+            'frames': {'short': {'side': 1}, 'swing': {'side': 1}},
+            'evidence': {'btc_5m': {'value': 100, 'previous': 100, 'id': 1}},
+        }]}
+        small = {'version': RULE_VERSION, 'events': [], 'sectors': [{
+            **base['sectors'][0], 'evidence': {'btc_5m': {'value': 100.5, 'previous': 100, 'id': 2}},
+        }]}
+        large = {'version': RULE_VERSION, 'events': [], 'sectors': [{
+            **base['sectors'][0], 'evidence': {'btc_5m': {'value': 102, 'previous': 100, 'id': 3}},
+        }]}
+        self.assertEqual(effective_signature(base), effective_signature(small))
+        self.assertNotEqual(effective_signature(base), effective_signature(large))
+
+    def test_bls_year_over_year_uses_same_month_last_year(self):
+        from unittest.mock import patch
+        from api import feeds
+
+        values = {
+            'CUSR0000SA0': [('2025', 'M10', '200'), ('2026', 'M10', '210')],
+            'CUSR0000SA0L1E': [('2025', 'M10', '300'), ('2026', 'M10', '306')],
+            'CES0000000001': [('2026', 'M09', '1000'), ('2026', 'M10', '1002')],
+            'LNS14000000': [('2026', 'M10', '4.1')],
+        }
+
+        class Response:
+            def raise_for_status(self):
+                pass
+            def json(self):
+                return {'status': 'REQUEST_SUCCEEDED', 'Results': {'series': [{'seriesID': code, 'data': [{'year': y, 'period': p, 'value': value} for y, p, value in data]} for code, data in values.items()]}}
+
+        with patch.object(feeds.requests, 'post', side_effect=lambda url, **kw: Response()):
+            rows, _ = feeds.bls()
+        derived = {(key, period): value for key, period, value, *_ in rows}
+        self.assertAlmostEqual(derived[('uscpi_yoy', '2026-10')], 5.0)
+        self.assertAlmostEqual(derived[('uscore_yoy', '2026-10')], 2.0)
+        self.assertEqual(derived[('jobs_delta', '2026-10')], 2.0)
+
+    def test_news_titles_are_parsed_as_data_with_source_attribution(self):
+        from unittest.mock import patch
+        from api import feeds
+
+        class Response:
+            content = b'''<rss><channel><item><title>Policy headline</title>
+            <link>https://news.example/story?id=1</link>
+            <pubDate>Sat, 28 Nov 2026 04:00:00 GMT</pubDate>
+            <source>Example News</source></item></channel></rss>'''
+
+        with patch.object(feeds, 'get', side_effect=lambda *args, **kwargs: Response()):
+            rows, items = feeds.google_news()
+        self.assertEqual(rows, [])
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0][2], 'Example News')
+        self.assertEqual(items[0][4:], ('media', '美国与全球市场'))
+
+    def test_sec_and_boj_feeds_collect_relevant_official_announcements(self):
+        from unittest.mock import patch
+        from api import feeds
+
+        class Response:
+            content = b'''<rss><channel><item><title>Financial market policy update</title>
+            <link>https://official.example/update</link>
+            <pubDate>Sat, 28 Nov 2026 04:00:00 GMT</pubDate></item></channel></rss>'''
+
+        with patch.object(feeds, 'get', return_value=Response()):
+            _, sec_items = feeds.sec_news()
+            _, boj_items = feeds.boj_news()
+        self.assertEqual(sec_items[0][2:], ('美国证券交易委员会','https://official.example/update','official','美国市场监管'))
+        self.assertEqual(boj_items[0][2:], ('日本银行','https://official.example/update','official','日本政策与经济'))
+
+    def test_ai_must_return_complete_output_with_known_evidence_references(self):
+        import json
+        import os
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from api.engine import model_call
+
+        snapshot = {'version': RULE_VERSION, 'events': [], 'sectors': [{
+            'id': 'us', 'name': '美国股市', 'focus': '检查就业和利率。',
+            'frames': {'short': {'direction': '偏强'}, 'swing': {'direction': '震荡'}},
+            'evidence': {'jobs_delta': {'id': 23, 'name': '非农月增', 'source': 'BLS', 'value': 90, 'unit': '千人', 'period': '2026-10', 'freq': '月度', 'previous': 120, 'previous_period': '2026-09', 'amount': None}},
+        }]}
+        answer = {'market_summary': '各股市方向判断以偏弱为主，虽有近期指数反弹，但单日变动不足以确认反转。', 'market_summary_directions': [{'quote': '偏弱为主', 'direction': 'down'}], 'sectors': [{'id': 'us', 'thesis': '就业增速较前月放缓。', 'counter': '单月数据尚未形成持续趋势。', 'action': '等待下一次就业数据验证。', 'refs': [23]}]}
+        result = SimpleNamespace(ok=True, is_redirect=False, raise_for_status=lambda: None,
+                                 json=lambda: {'choices': [{'message': {'content': json.dumps(answer, ensure_ascii=False)}}]})
+        config = {'FINBOARD_AI_BASE_URL': 'https://model.example/v1', 'FINBOARD_AI_MODEL': 'test-model', 'FINBOARD_AI_API_KEY': 'private-test-key'}
+        with patch.dict(os.environ, config), patch('api.engine.requests.post', return_value=result) as request:
+            output = model_call(snapshot)
+            self.assertEqual(output['us']['refs'], [23])
+            self.assertEqual(output['market_summary'], answer['market_summary'])
+            self.assertEqual(output['market_summary_directions'][0]['quote'], '偏弱为主')
+            self.assertEqual(output['market_summary_directions'][0]['direction'], 'down')
+            sent = json.loads(request.call_args.kwargs['json']['messages'][1]['content'])
+            self.assertEqual(sent['sectors'][0]['data']['23']['previous'], 120)
+        answer['sectors'][0]['refs'] = [999]
+        with patch.dict(os.environ, config), patch('api.engine.requests.post', return_value=result):
+            with self.assertRaises(ValueError):
+                model_call(snapshot)
+        answer['sectors'][0]['refs'] = [23]
+        answer['market_summary'] = ''
+        with patch.dict(os.environ, config), patch('api.engine.requests.post', return_value=result):
+            with self.assertRaises(ValueError):
+                model_call(snapshot)
+
+    def test_nbs_calendar_keeps_monthly_releases_distinct_and_uses_official_times(self):
+        import datetime as dt
+        from api import feeds
+
+        headers = '<tr>' + ''.join(f'<th>{x}</th>' for x in ['序号', '内容'] + [f'{m}月' for m in range(1, 13)]) + '</tr>'
+        values = [''] * 12
+        values[10], values[11] = '30/一', '9/三'
+        data = '<tr>' + ''.join(f'<td>{x}</td>' for x in ['1', '居民消费价格指数月度报告'] + values) + '</tr>'
+        times = '<tr><td>9:30</td><td>9:30</td></tr>'
+        html = f'<h1>2026年国家统计局主要统计信息发布日程表</h1><table>{headers}{data}{times}</table>'
+
+        items = feeds.parse_nbs_calendar(html, dt.date(2026, 11, 28))
+        self.assertEqual([x[1] for x in items], ['2026-11-30T09:30:00+08:00', '2026-12-09T09:30:00+08:00'])
+        self.assertEqual(len({x[0] for x in items}), 2)
+        self.assertTrue(all(x[2] == '国家统计局' and x[4] == 'calendar' for x in items))
+
+    def test_xoomar_calendar_keeps_periods_and_filters_low_impact_and_invalid_links(self):
+        import datetime as dt
+        from api import feeds
+
+        payload={'data':[
+            {'source':'bls','eventName':'Employment Situation','importance':'high','scheduledAt':'2026-12-04T13:30:00.000Z','periodLabel':'November 2026','canonicalUrl':'https://xoomar.com/markets/calendar/jobs-report'},
+            {'source':'dol','eventName':'Initial Jobless Claims','importance':'med','scheduledAt':'2026-12-03T13:30:00.000Z','periodLabel':'Week ending 2026-11-28','canonicalUrl':'https://xoomar.com/markets/calendar/jobless-claims'},
+            {'source':'fed','eventName':'FOMC Rate Decision','importance':'low','scheduledAt':'2026-12-09T19:00:00.000Z','canonicalUrl':'https://xoomar.com/markets/calendar/fomc'},
+            {'source':'bea','eventName':'PCE','importance':'high','scheduledAt':'2026-12-04T13:30:00.000Z','canonicalUrl':'https://example.com/event'},
+            {'source':'bea','eventName':'Past release','importance':'high','scheduledAt':'2026-11-27T13:30:00.000Z','canonicalUrl':'https://xoomar.com/markets/calendar/pce'},
+        ]}
+        events=feeds.parse_xoomar_calendar(payload,dt.date(2026,11,28))
+        self.assertEqual(len(events),2)
+        self.assertEqual(events[0][0],'Employment Situation · November 2026')
+        self.assertEqual(events[0][2:6],('XOOMAR · BLS','https://xoomar.com/markets/calendar/jobs-report','calendar','美国数据'))
+        self.assertEqual(events[1][0],'Initial Jobless Claims · Week ending 2026-11-28')
+        self.assertEqual(events[1][5],'美国数据')
+
+    def test_xoomar_calendar_uses_server_api_key_header(self):
+        import os
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from api import feeds
+
+        payload={'data':[{'source':'fed','eventName':'FOMC Rate Decision','importance':'high','scheduledAt':'2026-12-09T19:00:00Z','canonicalUrl':'https://xoomar.com/markets/calendar/fomc'}]}
+        response=SimpleNamespace(json=lambda:payload)
+        with patch.dict(os.environ,{'XOOMAR_API_KEY':'test-secret'}),patch.object(feeds,'get',return_value=response) as request:
+            rows,events=feeds.xoomar_calendar()
+        self.assertEqual(rows,[])
+        self.assertEqual(request.call_args.args[0],feeds.XOOMAR_CALENDAR)
+        self.assertEqual(request.call_args.kwargs['headers'],{'X-API-Key':'test-secret'})
+        self.assertEqual(events[0][5],'美国政策')
+
+    def test_ecb_calendar_keeps_all_day_dates_and_press_conference_label(self):
+        import datetime as dt
+        from api import feeds
+
+        html = '''<main id="main-content"><div class="definition-list"><dl>
+        <dt>16/12/2026</dt><dd>Governing Council monetary policy meeting (Day 1)</dd>
+        <dt>17/12/2026</dt><dd>Governing Council monetary policy meeting (Day 2), followed by press conference</dd>
+        <dt>24/02/2027</dt><dd>Governing Council non-monetary policy meeting (virtual)</dd>
+        <dt>01/10/2026</dt><dd>Governing Council monetary policy meeting (Day 2)</dd>
+        </dl></div></main>'''
+
+        items = feeds.parse_ecb_calendar(html, dt.date(2026, 11, 28))
+        self.assertEqual([x[1] for x in items], ['2026-12-16', '2026-12-17'])
+        self.assertIn('第1日', items[0][0])
+        self.assertIn('含新闻发布会', items[1][0])
+        self.assertEqual(items[0][2:5], ('欧洲央行', feeds.ECB_CALENDAR, 'calendar'))
+
+
+if __name__ == '__main__':
+    unittest.main()
