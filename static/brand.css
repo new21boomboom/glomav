@@ -1,14 +1,7 @@
-.mark,.admin-mark{position:relative;display:grid;place-items:center;flex:0 0 auto;overflow:hidden;border:1px solid #c89a43;border-radius:11px;background:linear-gradient(145deg,#1b465a 0%,#0b2635 78%);box-shadow:0 4px 9px #0d2e3e35,inset 0 1px 0 #fff4cf66,inset 0 -2px 3px #061723}
-.mark{width:42px;height:42px}
-.admin-mark{width:40px;height:40px;border-radius:10px}
-.mark:before,.admin-mark:before{position:absolute;inset:2px;border:1px solid #f2d37c4d;border-radius:8px;content:"";pointer-events:none}
-.admin-mark:before{border-radius:7px}
-.mark svg,.admin-mark svg{width:36px;height:36px;fill:none;stroke-linecap:round;stroke-linejoin:round;filter:drop-shadow(0 1px 1px #40290066)}
-.admin-mark svg{width:35px;height:35px}
-.mark .logo-shadow,.admin-mark .logo-shadow{fill:#704a19;stroke:#704a19;stroke-width:.7}
-.mark .logo-globe,.admin-mark .logo-globe{fill:url(#logo-gold);stroke:#fff0b1;stroke-width:1.2}
-.mark .logo-grid,.admin-mark .logo-grid{stroke:#80581e;stroke-width:1.15;opacity:.85}
-.mark .logo-shine,.admin-mark .logo-shine{stroke:#fff8d9;stroke-width:1.4;opacity:.9}
-.mark .logo-chart,.admin-mark .logo-chart{stroke:#174153;stroke-width:2.25}
+.mark,.admin-mark{position:relative;display:grid;place-items:center;flex:0 0 auto;width:44px;height:44px;overflow:visible;border:0;border-radius:50%;background:none;box-shadow:none}
+.admin-mark{width:42px;height:42px}
+.mark:before,.admin-mark:before{position:absolute;inset:1px;border:0;border-radius:50%;content:"";pointer-events:none;background:radial-gradient(circle at 30% 23%,#fff9d9 0%,#f5d981 12%,#eabf4a 28%,#ca8a1c 58%,#95530d 82%,#5d330a 100%);box-shadow:inset -4px -5px 7px #53300796,inset 2px 2px 3px #fff8d7b3,0 3px 6px #5c3b1955}
+.mark:after,.admin-mark:after{position:absolute;top:18%;left:21%;width:21%;height:10%;border-radius:50%;background:#fffbd5b8;content:"";filter:blur(.45px);transform:rotate(-38deg);pointer-events:none}
+.mark svg,.admin-mark svg{display:none}
 .admin-brand{display:inline-flex;align-items:center;gap:10px;white-space:nowrap}
-@media(max-width:600px){.mark{width:34px;height:34px;border-radius:9px}.mark:before{border-radius:6px}.mark svg{width:30px;height:30px}}
+@media(max-width:600px){.mark{width:36px;height:36px}}
