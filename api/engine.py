@@ -200,7 +200,7 @@ def model_call(snap):
         text=re.sub(r'^```(?:json)?\s*|\s*```$','',text,flags=re.I)
     data=json.loads(text)
     summary=data['market_summary'].strip()
-    if not summary or len(summary)>300:raise ValueError('market summary invalid')
+    if not summary or len(summary)>runtime.MARKET_SUMMARY_LIMIT:raise ValueError('market summary invalid')
     expected={x['id']:{r['id'] for r in x['evidence'].values()} for x in snap['sectors']}
     output={};event_ids={e['id'] for e in snap['events']}
     for item in data['sectors']:
@@ -247,7 +247,7 @@ def summary_directions(text, marks):
 
 def policy_market_summary(snap, summary):
     rates=next((sector for sector in snap['sectors'] if sector['id']=='rates'),None)
-    if not rates:return summary[:300]
+    if not rates:return summary
     evidence=rates['evidence']
     facts=[]
     real=evidence.get('real10')
@@ -276,13 +276,8 @@ def policy_market_summary(snap, summary):
         else:
             text+='（暂无同会议前次可比值）'
         facts.append(text)
-    if not facts:return summary[:300]
-    prefix='；'.join(facts)+'。'
-    remainder=summary.strip()
-    if len(prefix)>=300:return prefix[:300]
-    if remainder:
-        prefix+=(' ' if not prefix.endswith('。') else '')+remainder[:max(0,299-len(prefix))]
-    return prefix[:300]
+    if not facts:return summary
+    return '；'.join(facts)+'。'+summary
 
 
 def rules_copy(snap):

@@ -23,11 +23,13 @@ class RuleTests(unittest.TestCase):
             'fed_hike_prob':{'value':96.9,'previous':97.4,'published':'2026-12-16','previous_period':'2026-11-26'},
             'fed_cut_prob':{'value':1.4,'previous':1.2,'published':'2026-12-16','previous_period':'2026-11-26'},
         }}]}
-        result=policy_market_summary(snap,'股票市场走势分化。')
+        summary='震'*991+'股票市场走势分化。'
+        self.assertEqual(len(summary),1000)
+        result=policy_market_summary(snap,summary)
         self.assertIn('美国10年期实际利率1.80%（较11月27日下降0.05个百分点）',result)
         self.assertIn('12月16日会议市场隐含加息概率96.9%（较11月26日下降0.5个百分点）',result)
         self.assertIn('降息概率1.4%（较11月26日上升0.2个百分点）',result)
-        self.assertIn('股票市场走势分化。',result)
+        self.assertTrue(result.endswith(summary))
 
     def test_summary_direction_marks_follow_the_main_conclusion(self):
         from api.engine import summary_directions
@@ -257,6 +259,13 @@ class RuleTests(unittest.TestCase):
             self.assertEqual(output['market_summary_directions'][0]['direction'], 'down')
             sent = json.loads(request.call_args.kwargs['json']['messages'][1]['content'])
             self.assertEqual(sent['sectors'][0]['data']['23']['previous'], 120)
+            self.assertIn('1000',request.call_args.kwargs['json']['messages'][0]['content'])
+            answer['market_summary'] = '震' * 999 + '。'
+            self.assertEqual(model_call(snapshot)['market_summary'], answer['market_summary'])
+            answer['market_summary'] += '。'
+            with self.assertRaisesRegex(ValueError, 'market summary invalid'):
+                model_call(snapshot)
+            answer['market_summary'] = '市场仍待确认。'
         answer['sectors'][0]['refs'] = [999]
         with patch.dict(os.environ, config), patch('api.engine.requests.post', return_value=result):
             with self.assertRaises(ValueError):
