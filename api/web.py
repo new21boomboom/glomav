@@ -8,7 +8,7 @@ from fastapi import FastAPI, HTTPException, Request, Query
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import store, runtime, news
+from . import store, runtime, news, forecast
 from .admin import router as admin_router, init as admin_init
 from .catalog import SERIES, registry
 from .engine import RULE_VERSION, model_enabled, recent_events, snapshot
@@ -139,10 +139,11 @@ def reports(date: str | None = None, before_id: int | None = Query(default=None,
             history.append({'id': row['id'], 'stamp': row['stamp'], 'mode': row['mode'],
                             'version': snap['version']})
         metrics = [dict(r) for r in db.execute('SELECT horizon,count(*) AS samples,sum(hit) AS correct FROM outcomes GROUP BY horizon')]
+        ai_metrics = forecast.metrics(db)
         latest_ai = db.execute("SELECT * FROM reports WHERE mode='ai' ORDER BY id DESC LIMIT 1").fetchone()
         ai_payload=report_payload(latest_ai)
         if ai_payload:translated_snapshot(db,ai_payload['snapshot'])
-    return {'history': history, 'metrics': metrics, 'version': RULE_VERSION, 'has_more': has_more,
+    return {'history': history, 'metrics': metrics, 'ai_metrics': ai_metrics, 'version': RULE_VERSION, 'has_more': has_more,
             'next_before_id': history[-1]['id'] if has_more and history else None,
             'latest_ai':ai_payload}
 
@@ -155,7 +156,8 @@ def report(report_id: int):
             raise HTTPException(404)
         payload=report_payload(row)
         translated_snapshot(db,payload['snapshot'])
-        return {**payload, 'outcomes': [dict(r) for r in db.execute('SELECT * FROM outcomes WHERE report=?', (report_id,))]}
+        return {**payload, 'ai_forecasts': forecast.detail(db, report_id),
+                'outcomes': [dict(r) for r in db.execute('SELECT * FROM outcomes WHERE report=?', (report_id,))]}
 
 
 @app.get('/api/health')

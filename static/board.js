@@ -29,6 +29,7 @@ const glossary = () => {
     ['WTI','西德克萨斯中质原油。'],
     ['OAS','期权调整利差。'],
     ['CPI','消费者价格指数。'],
+    ['PCE','个人消费支出。'],
     ['PMI','采购经理人指数。'],
     ['LPR','贷款市场报价利率。'],
     ['FOMC','美国联邦公开市场委员会。'],
@@ -176,7 +177,23 @@ function historyPage(){return `${heading('历史研判','历史记录','按日�
 async function fetchHistory(reset=true){const list=el('history-list');if(!list)return;if(reset){historyBefore=null;list.innerHTML='';}const date=el('history-date')?.value||'';historyDate=date;const qs=new URLSearchParams({limit:'50'});if(date)qs.set('date',date);if(historyBefore)qs.set('before_id',String(historyBefore));try{const d=await api(`reports?${qs}`);const rows=d.history.map(r=>`<button class="outline" data-report="${r.id}">${formatTime(r.stamp)} <small>${r.mode==='ai'?'AI':'规则'} · #${r.id}</small></button>`).join('');list.insertAdjacentHTML('beforeend',rows||(!historyBefore?'<p class="empty">该日期没有研判记录。</p>':''));el('history-count').textContent=`已显示 ${list.querySelectorAll('[data-report]').length} 份`;historyBefore=d.next_before_id;el('history-more').hidden=!d.has_more;}catch{el('history-count').textContent='历史记录读取失败，请重试。';}}function reports(d){
   const horizon=h=>h==='short'?'短线 · 3 个观察期':'波段 · 20 个观察期';
   const summary=d.latest_ai?.narrative?.market_summary;
-  return `${heading('历史快照','研判与复盘','逐期核对当时的判断与后来走势。')}<section class="panel market-summary" id="selected-market-summary"><div class="section-head"><div><h2>AI 当前市场总结</h2><p>${summary?`${formatTime(d.latest_ai.stamp)} · 最近一次成功研判`:'尚无成功的 AI 市场总结'}</p></div>${chip(summary?'AI':'待生成',summary?'up':'muted')}</div><div data-market-summary>${directionalSummary(summary||'AI 接口尚未生成有效报告。',d.latest_ai?.narrative?.market_summary_directions)}</div></section><div class="report-grid"><aside class="panel"><h2>方向回测</h2>${['short','swing'].map(h=>{const m=d.metrics.find(x=>x.horizon===h);return `<div class="note"><b>${horizon(h)}</b><p>${m?`${m.correct} / ${m.samples} 样本同向`:'等待样本达到评估期限'}</p></div>`;}).join('')}<div class="section-head"><h2>历史记录</h2><a class="source" href="#history">查看全部历史</a></div><div class="report-list">${d.history.map(r=>`<button class="outline" data-report="${r.id}">${formatTime(r.stamp)} <small>${r.mode==='ai'?'AI':'规则'} · #${r.id}</small></button>`).join('')||'<p class="empty">等待首轮研判。</p>'}</div>${glossary()}</aside><section id="report-detail" class="panel"><p class="empty">选择一份研判查看证据。</p></section></div>`;
+  return `${heading('历史快照','研判与复盘','逐期核对当时的判断与后来走势。')}<section class="panel market-summary" id="selected-market-summary"><div class="section-head"><div><h2>AI 当前市场总结</h2><p>${summary?`${formatTime(d.latest_ai.stamp)} · 最近一次成功研判`:'尚无成功的 AI 市场总结'}</p></div>${chip(summary?'AI':'待生成',summary?'up':'muted')}</div><div data-market-summary>${directionalSummary(summary||'AI 接口尚未生成有效报告。',d.latest_ai?.narrative?.market_summary_directions)}</div>${researchSources(d.latest_ai)}</section><div class="report-grid"><aside class="panel"><h2>方向回测</h2>${['short','swing'].map(h=>{const m=d.metrics.find(x=>x.horizon===h);return `<div class="note"><b>${horizon(h)}</b><p>${m?`${m.correct} / ${m.samples} 样本同向`:'等待样本达到评估期限'}</p></div>`;}).join('')}${aiScore(d)}<div class="section-head"><h2>历史记录</h2><a class="source" href="#history">查看全部历史</a></div><div class="report-list">${d.history.map(r=>`<button class="outline" data-report="${r.id}">${formatTime(r.stamp)} <small>${r.mode==='ai'?'AI':'规则'} · #${r.id}</small></button>`).join('')||'<p class="empty">等待首轮研判。</p>'}</div>${glossary()}</aside><section id="report-detail" class="panel"><p class="empty">选择一份研判查看证据。</p></section></div>`;
+}
+function researchSources(report){
+  const items=report?.snapshot?.research_sources||[];
+  if(!items.length)return '';
+  return `<details class="news-references"><summary>联网查证来源（${items.filter(x=>x.status==='read').length} / ${items.length} 已读）</summary>${items.map(s=>`<p>${link(s.url,s.title,false)} <small class="quiet">${esc(s.publisher)} · ${formatTime(s.published)} · ${s.status==='read'?'已读原文摘录':'原文不可用，仅有标题'}</small></p>`).join('')}</details>`;
+}
+function aiForecasts(report){
+  const rows=report?.ai_forecasts||[];
+  if(!rows.length)return '';
+  return `<details class="news-references"><summary>当期 AI 预测留档（${rows.length} 条）</summary>${rows.map(r=>{
+    const directions=r.basis==='inverse'?['人民币走强','震荡','人民币走弱']:['下行','震荡','上行'];
+    return `<p><b>${esc(r.title)} · ${r.horizon==='short'?'3':'20'} 期</b><br>${r.p.map((p,i)=>`${directions[i]} ${p}%`).join(' · ')}<br>失效：${esc(r.invalidation)}<br><small class="quiet">${r.realised==null?'待验证':`结果：${directions[r.realised+1]} · ${formatTime(r.endperiod)}`}</small></p>`;
+  }).join('')}</details>`;
+}
+function aiScore(d){
+  return `<section class="news-references"><h3>AI 独立回测</h3>${(d.ai_metrics||[]).map(m=>`<div class="note"><b>${m.horizon==='short'?'短线 · 3 个观察期':'波段 · 20 个观察期'}</b><p>${m.samples?`同一批样本：AI ${m.ai_correct}/${m.samples}，规则 ${m.rule_correct}/${m.samples}<br>概率误差（Brier）：${fmt(m.brier)}`:'暂无到期样本'}${m.pending?`<br>${m.pending} 条待验证`:''}</p></div>`).join('')}</section>`;
 }
 async function selectReport(id){
   const target=el('report-detail'); if(!target) return;
@@ -186,9 +203,11 @@ async function selectReport(id){
     const marketSummary=d.narrative?.market_summary;
     const summaryPanel=el('selected-market-summary');
     if(summaryPanel){
-      summaryPanel.innerHTML=`<div class="section-head"><div><h2>AI 当前市场总结</h2><p>${formatTime(d.stamp)} · 当前选中的研判 · #${d.id}</p></div>${chip(d.mode==='ai'?'AI':'规则','muted')}</div><div data-market-summary>${directionalSummary(marketSummary||'该期未保存 AI 市场总结。',d.narrative?.market_summary_directions)}</div>`;
+      summaryPanel.innerHTML=`<div class="section-head"><div><h2>AI 当前市场总结</h2><p>${formatTime(d.stamp)} · 当前选中的研判 · #${d.id}</p></div>${chip(d.mode==='ai'?'AI':'规则','muted')}</div><div data-market-summary>${directionalSummary(marketSummary||'该期未保存 AI 市场总结。',d.narrative?.market_summary_directions)}</div>${researchSources(d)}`;
     }
     target.innerHTML=`<div class="section-head"><div><h2>${formatTime(d.stamp)} · ${d.mode==='ai'?'AI':'规则'}研判</h2><p>版本 ${esc(d.snapshot.version)}</p></div></div>${!summaryPanel&&marketSummary?`<section class="report-summary"><h3>当时的 AI 市场总结</h3>${directionalSummary(marketSummary,d.narrative?.market_summary_directions)}</section>`:''}${d.snapshot.sectors.map(s=>sectorCard(s,d.narrative[s.id],null,true)).join('')}<p class="quiet trigger-guidance">边界随均线更新。连续两次越界确认方向，连续两次回到区间转为震荡。下一验证点为来源发布新数据后。</p>${sectorNews(d)}<details class="news-references"><summary>当时纳入研判的全部事件（${d.snapshot.events.length}）</summary>${eventRows(d.snapshot.events)}</details>`;
+    if(!summaryPanel)target.insertAdjacentHTML('beforeend',researchSources(d));
+    target.insertAdjacentHTML('beforeend',aiForecasts(d));
     main.querySelectorAll('[data-report]').forEach(b=>b.classList.toggle('selected',b.dataset.report===String(id)));
   }catch{if(target.dataset.id===String(id))target.textContent='研判读取失败，请重试。';}
   finally{target.setAttribute('aria-busy','false');}

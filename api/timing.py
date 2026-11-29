@@ -23,6 +23,9 @@ def clock(market, when=None):
 def fresh(series,row,when=None):
     if not row:return False
     t=when or dt.datetime.now(UTC); period=row['period']; mark=clock(series.market,t)
+    if series.freq=='模型估计':
+        as_of=row.get('published')
+        return bool(as_of and 0<=(t.astimezone(NY).date()-dt.date.fromisoformat(as_of)).days<=series.max_age_days)
     if '5 分钟' in series.freq:
         if mark['state']=='休市':return period[:10]>=(mark['last'] or '9999')
         return t-dt.datetime.fromisoformat(period)<dt.timedelta(minutes=18)

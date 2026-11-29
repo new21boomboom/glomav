@@ -229,7 +229,7 @@ def alpaca(frame):
     return rows,[]
 
 def bls():
-    keys={'CUSR0000SA0':'uscpi','CUSR0000SA0L1E':'uscore','CES0000000001':'jobs','LNS14000000':'unemp'}
+    keys={'CUSR0000SA0':'uscpi','CUSR0000SA0L1E':'uscore','CES0000000001':'jobs','LNS14000000':'unemp','CES0500000003':'wages'}
     response=requests.post(BLS,json={'seriesid':list(keys)},timeout=(5,22));response.raise_for_status();payload=response.json()
     if payload.get('status')!='REQUEST_SUCCEEDED':raise ValueError('BLS quota or service unavailable')
     rows=[]
@@ -240,6 +240,13 @@ def bls():
             if re.fullmatch('M(0[1-9]|1[0-2])',d['period']) and d['value'] not in ('-', '—', ''):
                 rows.append(obs(key,d['year']+'-'+d['period'][1:],d['value'],BLS+code))
     values={key:{r[1]:r[2] for r in rows if r[0]==key} for key in keys.values()}
+    if any(not series for series in values.values()):raise ValueError('BLS incomplete response')
+    rows=[r for r in rows if r[0]!='wages']
+    for source,target in [('uscore','uscore_mom'),('wages','wages_mom')]:
+        for period,value in values[source].items():
+            previous=(dt.date.fromisoformat(period+'-01')-dt.timedelta(days=1)).strftime('%Y-%m')
+            if previous in values[source] and values[source][previous]>0:
+                rows.append(obs(target,period,round(100*(value/values[source][previous]-1),4),BLS+next(c for c,k in keys.items() if k==source)))
     for source,target in [('uscpi','uscpi_yoy'),('uscore','uscore_yoy')]:
         for period,value in values[source].items():
             year,month=map(int,period.split('-'))
@@ -251,7 +258,6 @@ def bls():
         previous=f'{year-1:04d}-{12:02d}' if month==1 else f'{year:04d}-{month-1:02d}'
         if previous in values['jobs']:
             rows.append(obs('jobs_delta',period,value-values['jobs'][previous],BLS+'CES0000000001'))
-    if set(keys.values())!={r[0] for r in rows if r[0] in keys.values()}:raise ValueError('BLS incomplete response')
     return rows,[]
 
 def fred():
@@ -464,12 +470,13 @@ def ecb_news():
         items.append(event(title,stamp,'欧洲央行',d['link'],topic='欧洲政策'))
     return [],items
 
-def official_rss(url,source,topic,keywords):
+def official_rss(url,source,topic,keywords,link_filter=None):
     items=[]
     for entry in ET.fromstring(get(url).content).iter('item'):
         fields={tag(child):child.text for child in entry}
         title=(fields.get('title') or '').strip()
         if not title or not fields.get('link') or not fields.get('pubDate') or not any(word in title.lower() for word in keywords):continue
+        if link_filter and not link_filter(fields['link']):continue
         stamp=email.utils.parsedate_to_datetime(fields['pubDate']).astimezone(UTC).isoformat()
         items.append(event(title,stamp,source,fields['link'],topic=topic))
     if not items:raise ValueError(f'{source} RSS contained no relevant announcements')

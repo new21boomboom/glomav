@@ -185,9 +185,10 @@ class RuleTests(unittest.TestCase):
 
         values = {
             'CUSR0000SA0': [('2025', 'M10', '200'), ('2026', 'M10', '210')],
-            'CUSR0000SA0L1E': [('2025', 'M10', '300'), ('2026', 'M10', '306')],
+            'CUSR0000SA0L1E': [('2025', 'M10', '300'), ('2026', 'M09', '305'), ('2026', 'M10', '306')],
             'CES0000000001': [('2026', 'M09', '1000'), ('2026', 'M10', '1002')],
             'LNS14000000': [('2026', 'M10', '4.1')],
+            'CES0500000003': [('2026', 'M09', '37.5'), ('2026', 'M10', '37.65')],
         }
 
         class Response:
@@ -202,6 +203,8 @@ class RuleTests(unittest.TestCase):
         self.assertAlmostEqual(derived[('uscpi_yoy', '2026-10')], 5.0)
         self.assertAlmostEqual(derived[('uscore_yoy', '2026-10')], 2.0)
         self.assertEqual(derived[('jobs_delta', '2026-10')], 2.0)
+        self.assertEqual(derived[('wages_mom', '2026-10')], .4)
+        self.assertEqual(derived[('uscore_mom', '2026-10')], .3279)
 
     def test_news_titles_are_parsed_as_data_with_source_attribution(self):
         from unittest.mock import patch

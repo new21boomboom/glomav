@@ -1,7 +1,7 @@
 import argparse, concurrent.futures, datetime as dt, logging, os, re, sqlite3
 from dataclasses import dataclass, replace
 from urllib.parse import urlsplit
-from . import feeds, store, runtime, custom
+from . import feeds, store, runtime, custom, macro
 from .timing import CN, clock
 
 log=logging.getLogger('finboard')
@@ -35,6 +35,11 @@ def tasks(config=None):
         Task('btc_live','Kraken · BTC 盘中',5,lambda:feeds.kraken('btc',5)),
         Task('eth_live','Kraken · ETH 盘中',5,lambda:feeds.kraken('eth',5)),
         Task('bls','美国 BLS · 主要指标',360,feeds.bls),
+        Task('corepce','BEA / FRED · 核心 PCE',60,macro.corepce),
+        Task('cn10','中债 · 中国国债收益率',60,macro.chinabond),
+        Task('cny_fix','中国外汇交易中心 · 人民币中间价',30,macro.parity),
+        Task('inflation_nowcast','克利夫兰联储 · 通胀即时预测',120,macro.inflation_nowcast),
+        Task('bea_news','美国 BEA · 经济数据原文',20,macro.bea_news),
         Task('bis_cn','BIS · 人民币政策利率',360,lambda:feeds.bis('CN')),
         Task('bis_us','BIS · 美国政策利率',360,lambda:feeds.bis('US')),
         Task('nbs','国家统计局 · 主要指标',60,lambda:feeds.china_macro()),
@@ -61,7 +66,7 @@ def tasks(config=None):
         result.append(Task(source['key'],source['name'],source['interval'],lambda source=source:custom.fetch(source),source['enabled']))
     return result
 
-REQUIRED_DATA={'bao','korea','taiwan','silver','alpaca','alpaca_live','spy_nav','xsd_nav','hkma','nominal','real','fx','fred','wti','brent','stocks','btc','eth','btc_live','eth_live','bls','bis_cn','bis_us','nbs'}
+REQUIRED_DATA={'bao','korea','taiwan','silver','alpaca','alpaca_live','spy_nav','xsd_nav','hkma','nominal','real','fx','fred','wti','brent','stocks','btc','eth','btc_live','eth_live','bls','bis_cn','bis_us','nbs','corepce','cn10','cny_fix'}
 
 def failure(task,exc):
     if getattr(exc,'response',None) is not None:detail=f'HTTP {exc.response.status_code}'

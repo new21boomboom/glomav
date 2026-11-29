@@ -39,6 +39,13 @@ def init():
         CREATE TABLE IF NOT EXISTS reports(id INTEGER PRIMARY KEY, stamp TEXT, mode TEXT, signature TEXT, snapshot TEXT, narrative TEXT);
         CREATE TABLE IF NOT EXISTS checks(id INTEGER PRIMARY KEY, stamp TEXT, status TEXT, report INTEGER);
         CREATE TABLE IF NOT EXISTS outcomes(report INTEGER, sector TEXT, horizon TEXT, realised REAL, hit INTEGER, endperiod TEXT, PRIMARY KEY(report,sector,horizon));
+        CREATE TABLE IF NOT EXISTS research_pages(event INTEGER PRIMARY KEY, checked TEXT NOT NULL, excerpt TEXT NOT NULL, FOREIGN KEY(event) REFERENCES events(id));
+        CREATE TABLE IF NOT EXISTS ai_forecasts(report INTEGER NOT NULL, sector TEXT NOT NULL, title TEXT NOT NULL, horizon TEXT NOT NULL,
+          series TEXT NOT NULL, period TEXT NOT NULL, start REAL NOT NULL, basis TEXT NOT NULL, baseline INTEGER NOT NULL,
+          p TEXT NOT NULL, invalidation TEXT NOT NULL, realised INTEGER, endperiod TEXT, end_value REAL, brier REAL,
+          PRIMARY KEY(sector,horizon,series,period), FOREIGN KEY(report) REFERENCES reports(id));
+        CREATE INDEX IF NOT EXISTS ai_forecast_report ON ai_forecasts(report);
+        CREATE INDEX IF NOT EXISTS ai_forecast_pending ON ai_forecasts(series,period) WHERE realised IS NULL;
         ''')
         event_columns={row['name'] for row in db.execute('PRAGMA table_info(events)')}
         if 'title_zh' not in event_columns:

@@ -115,7 +115,7 @@ class AdminTests(unittest.TestCase):
         response.json.return_value={'choices':[{'message':{'content':json.dumps({'market_summary':'市场等待数据。','sectors':[]},ensure_ascii=False)}}]}
         with patch('api.engine.requests.post',return_value=response) as post:
             engine.model_call({'version':'test','sectors':[],'events':[]})
-            self.assertEqual(post.call_args.kwargs['json']['messages'][0]['content'],'custom-market-prompt')
+            self.assertTrue(post.call_args.kwargs['json']['messages'][0]['content'].startswith('custom-market-prompt\n'))
 
     def test_source_settings_control_collection(self):
         from api.worker import tasks,collect

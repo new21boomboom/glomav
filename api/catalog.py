@@ -12,8 +12,8 @@ class Series:
     max_age_days: int | None = None
 
 SERIES = {}
-def add(key, *args):
-    SERIES[key] = Series(*args)
+def add(key, *args, **kwargs):
+    SERIES[key] = Series(*args, **kwargs)
 
 MARKET_GROUP_ORDER = ('美国股市','中国股市','全球股市','利率','贵金属','外汇','能源','加密货币','宏观')
 BAO = {'csi300':'sh.000300','sse':'sh.000001','chinext':'sz.399006'}
@@ -71,6 +71,14 @@ for key,(_,name,group,market) in INDEX_QUOTES.items():
     add(key,name,group,'点','日线','Yahoo Finance · 指数',market)
 SERIES['hstech'] = Series('恒生科技指数','中国股市','点','日线','东方财富 · 指数','XHKG')
 add('au_main','黄金主力合约 · SHFE','贵金属','元/克','日收盘','上海期货交易所')
+add('cn10','中国 10 年期国债收益率','利率','%','日度','中债收益率曲线',max_age_days=10)
+add('cny_fix','美元兑人民币中间价','外汇','人民币/美元','日度','中国外汇交易中心',max_age_days=10)
+add('uscore_mom','美国核心 CPI · 季调环比','宏观','%','月度','美国 BLS')
+add('wages_mom','美国平均时薪 · 季调环比','宏观','%','月度','美国 BLS')
+add('corepce_mom','美国核心 PCE · 季调环比','宏观','%','月度','BEA / FRED',max_age_days=95)
+add('corepce_yoy','美国核心 PCE · 同比','宏观','%','月度','BEA / FRED',max_age_days=95)
+add('cpi_nowcast','美国核心 CPI · 环比模型预测','宏观','%','模型估计','克利夫兰联储',max_age_days=8)
+add('pce_nowcast','美国核心 PCE · 环比模型预测','宏观','%','模型估计','克利夫兰联储',max_age_days=8)
 LEGACY_REPLACEMENTS={'spy_nav':'sp500','SPY':'sp500','QQQ':'nasdaq100','ndxfund':'nasdaq100','SOXX':'sox','xsd_nav':'sox','VGK':'stoxx50','EWJ':'nikkei225','GLD':'au_main','gold':'au_main','hkfund':'hsi_daily','hktech':'hstech','jp':'nikkei225','eu':'dax','hsi':'hsi_daily'}
 LEGACY_REPLACEMENTS.update({key+'_5m':value for key,value in list(LEGACY_REPLACEMENTS.items()) if key in ('SPY','QQQ','SOXX','VGK','EWJ','GLD')})
 
