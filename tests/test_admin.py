@@ -182,6 +182,40 @@ class AdminTests(unittest.TestCase):
         self.assertNotIn('retry limit reached',check['detail'])
         self.assertIn('共发起4次模型请求',check['detail'])
 
+    def test_analysis_does_not_replace_last_request_error_with_budget_guard(self):
+        self.login()
+        calls={'count':0}
+        def request_errors(*args,**kwargs):
+            calls['count']+=1
+            attempts=kwargs['_attempts']
+            if calls['count']==1:
+                attempts['count']+=2
+                raise ValueError('model references invalid for us')
+            if calls['count']==2:
+                attempts['count']+=1
+                raise requests.ReadTimeout()
+            raise ValueError('AI request retry limit reached')
+        with patch('api.engine.research.collect',return_value=([],[])), patch('api.engine.model_call',side_effect=request_errors) as model, patch('api.engine.time.sleep'), patch('api.engine.review'):
+            engine.analyse(force=True)
+        self.assertEqual(model.call_count,3)
+        with store.session() as db:
+            check=db.execute('SELECT status,detail FROM checks ORDER BY id DESC LIMIT 1').fetchone()
+        self.assertEqual(check['status'],'ai_error')
+        self.assertIn('ReadTimeout',check['detail'])
+        self.assertNotIn('retry limit reached',check['detail'])
+
+    def test_analysis_interval_is_elapsed_time_not_utc_hour_bucket(self):
+        fixed_now=dt.datetime(2026,11,30,2,1,tzinfo=dt.timezone.utc)
+        class FrozenDateTime(dt.datetime):
+            @classmethod
+            def now(cls,tz=None):
+                return fixed_now if tz else fixed_now.replace(tzinfo=None)
+        with store.session() as db:
+            store.set_setting(db,'interval',60)
+            db.execute('INSERT INTO checks(stamp,status,lang) VALUES(?,?,?)',((fixed_now-dt.timedelta(minutes=2)).isoformat(),'ai','en'))
+        with patch.object(engine.dt,'datetime',FrozenDateTime), patch('api.engine.snapshot',side_effect=AssertionError('must wait for the full interval')):
+            engine.analyse(lang='en')
+
     def test_ticker_selection_order_and_no_public_job_status(self):
         self.login();self.assertEqual(self.save({'tickers':['vix','real10','csi300']}).status_code,200)
         result=self.client.get('/api/overview').json()

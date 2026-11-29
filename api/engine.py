@@ -508,10 +508,11 @@ def analyse(force=False,lang='zh'):
         db.execute('BEGIN')
         last=db.execute('SELECT * FROM reports WHERE lang=? ORDER BY id DESC LIMIT 1',(lang,)).fetchone()
         mins=int(store.setting(db,'interval',30))
-        minute=int(dt.datetime.now(store.UTC).timestamp())//60
-        slot=f"{mins}:{minute//mins}"
-        slot_key=f'analysis_slot_{lang}'
-        if not force and str(slot)==store.setting(db,slot_key,''):return
+        now=dt.datetime.now(store.UTC)
+        previous_check=db.execute('SELECT stamp FROM checks WHERE lang=? ORDER BY id DESC LIMIT 1',(lang,)).fetchone()
+        if not force and previous_check:
+            elapsed=(now-dt.datetime.fromisoformat(previous_check['stamp'])).total_seconds()
+            if elapsed<mins*60:return
         snap=snapshot(db,lang)
     enabled=model_enabled()
     documents=[]
@@ -530,7 +531,6 @@ def analyse(force=False,lang='zh'):
         stamp,status,rid=store.now(),'unchanged',last['id']
         with store.session() as db:
             db.execute('INSERT INTO checks(stamp,status,report,lang) VALUES(?,?,?,?)',(stamp,status,rid,lang))
-            store.set_setting(db,slot_key,slot)
             review(db)
         return
     mode='rules';status='rules';error_detail=None
@@ -545,7 +545,8 @@ def analyse(force=False,lang='zh'):
                 mode=status='ai'
                 break
             except (requests.RequestException,ValueError,KeyError,TypeError,AttributeError,IndexError) as exc:
-                last_error=exc
+                if not (isinstance(exc,ValueError) and str(exc)=='AI request retry limit reached') or last_error is None:
+                    last_error=exc
                 issued=attempts['count']
                 if issued<=before or issued>=AI_CALLS_PER_CYCLE:
                     break
@@ -562,7 +563,6 @@ def analyse(force=False,lang='zh'):
                 with store.session() as db:
                     db.execute('BEGIN IMMEDIATE')
                     db.execute('INSERT INTO checks(stamp,status,report,detail,lang) VALUES(?,?,?,?,?)',(store.now(),status,last['id'],error_detail,lang))
-                    store.set_setting(db,slot_key,slot)
                     review(db)
                 return
     with store.session() as db:
@@ -575,7 +575,6 @@ def analyse(force=False,lang='zh'):
             rid=db.execute('INSERT INTO reports(stamp,mode,signature,snapshot,narrative,lang) VALUES(?,?,?,?,?,?)',(issued_at,mode,signature,store.dumps(snap),store.dumps(text),lang)).lastrowid
             if mode=='ai':forecast.save(db,rid,snap,text.get('forecasts',[]),issued_at,lang)
         db.execute('INSERT INTO checks(stamp,status,report,detail,lang) VALUES(?,?,?,?,?)',(store.now(),status,rid,error_detail,lang))
-        store.set_setting(db,slot_key,slot)
         review(db)
 
 
