@@ -9,6 +9,9 @@ from api import engine, news, store
 from api.web import app
 
 
+BOILERPLATE='窗口为2026-11-28T21:16:43+00:00至2026-11-29T21:16:43+00:00。以下五项均来自媒体标题，暂无官方原文摘录。'
+
+
 class NewsTests(unittest.TestCase):
     def setUp(self):
         self.folder=tempfile.TemporaryDirectory()
@@ -93,13 +96,17 @@ class NewsTests(unittest.TestCase):
         old_id=self.event('窗口外背景新闻','2026-11-27T07:59:59+00:00')
         with store.session() as db:snap['events'].append(dict(db.execute('SELECT * FROM events WHERE id=?',(old_id,)).fetchone()))
         snap['sectors']=[{'id':'us','name':'美国股市','frames':{},'focus':'观察消息与行情','evidence':{}}]
-        answer={'market_summary':'市场等待确认。','news_summary':'媒体报道美国市场消息，影响仍需行情验证。','news_refs':[rows[0]['id']],'sectors':[{'id':'us','thesis':'市场消息待验证。','counter':'行情尚未确认。','action':'等待市场验证。','refs':[],'event_refs':[rows[0]['id']]}]}
+        answer={'market_summary':'市场等待确认。','news_summary':BOILERPLATE+'媒体报道美国市场消息，影响仍需行情验证。','news_refs':[rows[0]['id']],'sectors':[{'id':'us','thesis':'市场消息待验证。','counter':'行情尚未确认。','action':'等待市场验证。','refs':[],'event_refs':[rows[0]['id']]}]}
         response=Mock(ok=True,is_redirect=False)
         response.json.side_effect=lambda:{'choices':[{'message':{'content':json.dumps(answer,ensure_ascii=False)}}]}
         with patch('api.engine.requests.post',return_value=response) as post:
             result=engine.model_call(snap)
             sent=json.loads(post.call_args.kwargs['json']['messages'][1]['content'])
             self.assertEqual(sent['events'][0]['kind'],'media');self.assertTrue(sent['events'][0]['in_news_window'])
+            system=post.call_args.kwargs['json']['messages'][0]['content']
+            self.assertIn('不要在 news_summary 中复述窗口起止时间',system)
+            self.assertIn('暂无官方原文摘录”等采集过程',system)
+            self.assertEqual(result['news_summary'],'媒体报道美国市场消息，影响仍需行情验证。')
             self.assertEqual(result['news_refs'],[rows[0]['id']])
             self.assertEqual(result['us']['event_refs'],[rows[0]['id']])
             answer['sectors'][0]['event_refs']=[old_id]
@@ -121,12 +128,18 @@ class NewsTests(unittest.TestCase):
     def test_summary_uses_rolling_window_snapshot_and_new_news_waits_for_next_run(self):
         first=self.event('央行公告','2026-11-28T06:00:00+00:00',kind='official',source='央行')
         with store.session() as db:rows=news.window_events(db,self.when)
-        narrative={'news_summary':'窗口：2026-11-28T17:31:43+00:00 至 2026-11-29T17:31:43+00:00。央行发布公告，政策影响待确认。','news_refs':[first],'market_summary':'观察政策。'}
+        headline='央行发布公告，政策影响待确认。'
+        marks=[{'quote':'央行发布公告','direction':'up','start':0,'end':6}]
+        narrative={'news_summary':BOILERPLATE+headline,'news_summary_directions':[{**m,'start':m['start']+len(BOILERPLATE),'end':m['end']+len(BOILERPLATE)} for m in marks],'news_refs':[first],'market_summary':'观察政策。'}
+        self.assertEqual(news.remove_window_intro('窗口：2026-11-28T17:31:43+00:00 至 2026-11-29T17:31:43+00:00。'+headline),headline)
+        self.assertEqual(news.remove_window_intro('暂无官方原文摘录。'+headline),headline)
+        self.assertEqual(news.remove_window_intro('媒体报道油价回升，官方尚未确认。'),'媒体报道油价回升，官方尚未确认。')
         snap=self.snap(rows);rid=self.save_report(snap,narrative)
         self.event('后续市场新闻','2026-11-28T07:30:00+00:00')
         with store.session() as db:result=news.summary_view(db,self.when)
         self.assertEqual(result['report_id'],rid);self.assertEqual(result['pending_count'],1)
-        self.assertEqual(result['summary'],'央行发布公告，政策影响待确认。')
+        self.assertEqual(result['summary'],headline)
+        self.assertEqual(result['summary_directions'],marks)
         self.assertEqual(result['window_start'],snap['news_window_start'])
         self.assertEqual([e['id'] for e in result['events']],[first])
         with store.session() as db:tomorrow=news.summary_view(db,self.when+dt.timedelta(days=1))
@@ -134,7 +147,8 @@ class NewsTests(unittest.TestCase):
         with TestClient(app) as client,patch('api.engine.model_call',side_effect=AssertionError('GET must not call AI')):
             response=client.get('/api/reports/'+str(rid))
             self.assertEqual(response.status_code,200)
-            self.assertEqual(response.json()['narrative']['news_summary'],'央行发布公告，政策影响待确认。')
+            self.assertEqual(response.json()['narrative']['news_summary'],headline)
+            self.assertEqual(response.json()['narrative']['news_summary_directions'],marks)
             self.assertEqual(response.json()['snapshot']['today_event_ids'],[first])
             self.assertEqual(response.json()['snapshot']['news_window_event_ids'],[first])
             latest=client.get('/api/reports').json()['latest_ai']

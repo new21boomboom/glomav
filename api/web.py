@@ -52,7 +52,9 @@ def report_payload(row, db=None, lang='zh'):
         return None
     narrative=json.loads(row['narrative'])
     if 'news_summary' in narrative:
-        narrative['news_summary']=news.remove_window_intro(narrative['news_summary'])
+        summary,directions=news.summary_display(narrative)
+        narrative['news_summary']=summary
+        if 'news_summary_directions' in narrative:narrative['news_summary_directions']=directions
     return {'id': row['id'], 'stamp': row['stamp'], 'mode': row['mode'],
             'snapshot': json.loads(row['snapshot']), 'narrative': narrative}
 

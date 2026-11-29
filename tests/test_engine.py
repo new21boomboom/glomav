@@ -402,6 +402,30 @@ class RuleTests(unittest.TestCase):
         system = request.call_args.kwargs['json']['messages'][0]['content']
         self.assertIn('same sector item’s allowed_refs array', system)
 
+    def test_ai_accepts_more_than_twelve_valid_market_evidence_references(self):
+        import json
+        import os
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from api.engine import model_call
+
+        evidence = {f'item_{i}': {'id': i, 'name': f'Indicator {i}', 'source': 'test', 'value': i} for i in range(1, 15)}
+        snapshot = {'version': RULE_VERSION, 'lang': 'en', 'events': [], 'sectors': [{
+            'id': 'rates', 'name': 'US interest rates', 'focus': 'Assess rates.',
+            'frames': {'short': {'direction': 'range'}, 'swing': {'direction': 'range'}},
+            'evidence': evidence,
+        }]}
+        answer = {'market_summary': 'Rates await further evidence.', 'sectors': [{
+            'id': 'rates', 'thesis': 'Multiple indicators are available.', 'counter': 'Signals may conflict.',
+            'action': 'Reassess after new releases.', 'refs': list(range(1, 15)),
+        }]}
+        response = SimpleNamespace(ok=True, is_redirect=False, raise_for_status=lambda: None,
+            json=lambda: {'choices': [{'message': {'content': json.dumps(answer)}}]})
+        config = {'FINBOARD_AI_BASE_URL': 'https://model.example/v1', 'FINBOARD_AI_MODEL': 'test-model', 'FINBOARD_AI_API_KEY': 'private-test-key'}
+        with patch.dict(os.environ, config), patch('api.engine.requests.post', return_value=response):
+            output = model_call(snapshot)
+        self.assertEqual(output['rates']['refs'], list(range(1, 15)))
+
     def test_nbs_calendar_keeps_monthly_releases_distinct_and_uses_official_times(self):
         import datetime as dt
         from api import feeds

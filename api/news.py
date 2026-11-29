@@ -6,10 +6,27 @@ from collections import defaultdict
 from . import store
 from .timing import CN
 
-WINDOW_INTRO=re.compile(r'^窗口：\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\s+至\s+\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})。\s*')
+ISO_TIMESTAMP=r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})'
+WINDOW_INTRO=re.compile(rf'^\s*(?:新闻)?窗口\s*(?:为|[：:])\s*{ISO_TIMESTAMP}\s*(?:至|到)\s*{ISO_TIMESTAMP}\s*[。.]\s*')
+SOURCE_INTRO=re.compile(
+    r'^\s*(?:(?:以下|下列|上述|本次)(?:[一二三四五六七八九十两\d]+(?:条|项)(?:新闻|消息)?|新闻|消息|各项)'
+    r'(?:均|都)?(?:来自|源自|依据|基于)媒体(?:报道)?标题[，,、；;]\s*)?'
+    r'(?:暂(?:时)?无|未纳入|没有|未获取到)官方(?:公告)?原文摘录[。.]\s*')
+
 
 def remove_window_intro(summary):
-    return WINDOW_INTRO.sub('',summary,count=1) if isinstance(summary,str) else summary
+    if not isinstance(summary,str):return summary
+    return SOURCE_INTRO.sub('',WINDOW_INTRO.sub('',summary,count=1),count=1)
+
+
+def summary_display(narrative):
+    original=narrative['news_summary']
+    summary=remove_window_intro(original)
+    directions=narrative.get('news_summary_directions',[])
+    if summary==original:return summary,directions
+    offset=len(original)-len(summary)
+    return summary,[{**mark,'start':mark['start']-offset,'end':mark['end']-offset}
+                    for mark in directions if mark['start']>=offset]
 
 
 def event_time(value):
@@ -107,6 +124,7 @@ def summary_view(db,when=None,lang='zh',timezone=CN):
         referenced={e['id']:e for e in snap.get('events',[]) if e.get('id') in refs}
         if refs and (set(referenced)!=refs or any(not known_at(event,when) or event_time(event['stamp'])<cutoff for event in referenced.values())):continue
         if current and (not refs or not refs<=included):continue
-        base.update(status='ready',summary=remove_window_intro(narrative['news_summary']),summary_directions=narrative.get('news_summary_directions',[]),events=[e for e in snap['events'] if e['id'] in refs],considered_count=len(included),pending_count=len({e['id'] for e in current}-included),window_start=snap['news_window_start'],window_end=snap.get('news_window_end',snap.get('news_as_of')),report_id=row['id'],stamp=row['stamp'])
+        summary,directions=summary_display(narrative)
+        base.update(status='ready',summary=summary,summary_directions=directions,events=[e for e in snap['events'] if e['id'] in refs],considered_count=len(included),pending_count=len({e['id'] for e in current}-included),window_start=snap['news_window_start'],window_end=snap.get('news_window_end',snap.get('news_as_of')),report_id=row['id'],stamp=row['stamp'])
         break
     return base

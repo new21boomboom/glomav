@@ -345,7 +345,7 @@ def model_call(snap, documents=(), _reference_retry=False, _reference_error=None
         refs_are_ints=isinstance(refs,list) and all(type(i)==int for i in refs)
         unsupported=[i for i in refs if type(i)!=int or i not in expected[key]] if isinstance(refs,list) else []
         ids=list(dict.fromkeys(i for i in refs if type(i)==int and i in expected[key])) if isinstance(refs,list) else []
-        invalid=not refs_are_ints or (not ids and bool(expected[key])) or len(ids)>12
+        invalid=not refs_are_ints or (not ids and bool(expected[key]))
         if unsupported and ids:
             log.warning('discarding unsupported model evidence references for %s: %s',key,store.dumps(unsupported)[:300])
         if invalid:
@@ -367,6 +367,7 @@ def model_call(snap, documents=(), _reference_retry=False, _reference_error=None
         news_summary=data.get('news_summary','');news_refs=data.get('news_refs',[])
         if not isinstance(news_refs,list) or any(type(i)!=int or i not in window_ids for i in news_refs) or len(news_refs)>12:raise ValueError('24-hour news references invalid')
         if window_ids:
+            if lang!='en':news_summary=news.remove_window_intro(news_summary)
             if not isinstance(news_summary,str) or not news_summary.strip() or len(news_summary)>700 or not news_refs:raise ValueError('daily news summary invalid')
             output['news_summary']=news_summary.strip()
             output['news_summary_directions']=summary_directions(output['news_summary'],data.get('news_summary_directions',[]))
