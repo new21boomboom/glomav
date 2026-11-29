@@ -146,7 +146,10 @@ class AdminTests(unittest.TestCase):
         self.login()
         with store.session() as db:
             db.execute("INSERT INTO reports(stamp,mode,signature,snapshot,narrative) VALUES(?,?,?,?,?)",(store.now(),'ai','old','{"sectors":[]}','{}'))
-        with patch('api.engine.research.collect',return_value=([],[])), patch('api.engine.model_call',side_effect=requests.ReadTimeout()) as model, patch('api.engine.time.sleep') as sleep, patch('api.engine.review'):
+        def timeout(*args,**kwargs):
+            kwargs['_attempts']['count']+=1
+            raise requests.ReadTimeout()
+        with patch('api.engine.research.collect',return_value=([],[])), patch('api.engine.model_call',side_effect=timeout) as model, patch('api.engine.time.sleep') as sleep, patch('api.engine.review'):
             engine.analyse(force=True)
         self.assertEqual(model.call_count,4)
         self.assertEqual([call.args[0] for call in sleep.call_args_list],[1,2,4])
@@ -156,7 +159,28 @@ class AdminTests(unittest.TestCase):
         self.assertIn('ReadTimeout',check['detail'])
         self.assertIn('95',check['detail'])
         self.assertIn('已重试3次',check['detail'])
+        self.assertIn('共发起4次模型请求',check['detail'])
         self.assertIn('ReadTimeout',self.client.get('/api/admin/config').json()['ai_status']['detail'])
+
+    def test_analysis_preserves_last_error_when_reference_retry_uses_request_budget(self):
+        self.login()
+        calls={'count':0}
+        def invalid_references_then_timeout(*args,**kwargs):
+            calls['count']+=1
+            attempts=kwargs['_attempts']
+            attempts['count']+=2 if calls['count']==1 else 1
+            if calls['count']==1:
+                raise ValueError('model references invalid for us')
+            raise requests.ReadTimeout()
+        with patch('api.engine.research.collect',return_value=([],[])), patch('api.engine.model_call',side_effect=invalid_references_then_timeout) as model, patch('api.engine.time.sleep'), patch('api.engine.review'):
+            engine.analyse(force=True)
+        self.assertEqual(model.call_count,3)
+        with store.session() as db:
+            check=db.execute('SELECT status,detail FROM checks ORDER BY id DESC LIMIT 1').fetchone()
+        self.assertEqual(check['status'],'ai_error')
+        self.assertIn('ReadTimeout',check['detail'])
+        self.assertNotIn('retry limit reached',check['detail'])
+        self.assertIn('共发起4次模型请求',check['detail'])
 
     def test_ticker_selection_order_and_no_public_job_status(self):
         self.login();self.assertEqual(self.save({'tickers':['vix','real10','csi300']}).status_code,200)

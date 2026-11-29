@@ -537,19 +537,26 @@ def analyse(force=False,lang='zh'):
     text=rules_copy(snap)
     if enabled:
         attempts={'count':0}
-        for retry in range(AI_CALLS_PER_CYCLE):
+        last_error=None
+        while attempts['count']<AI_CALLS_PER_CYCLE:
+            before=attempts['count']
             try:
                 text=model_call(snap,documents,_attempts=attempts)
                 mode=status='ai'
                 break
             except (requests.RequestException,ValueError,KeyError,TypeError,AttributeError,IndexError) as exc:
-                if retry<AI_CALLS_PER_CYCLE-1:
-                    delay=AI_RETRY_DELAYS[retry]
-                    log.warning('model call failed (%s/%s); retrying in %ss: %s',retry+1,AI_CALLS_PER_CYCLE,delay,model_error_detail(exc))
-                    time.sleep(delay)
-                    continue
-                error_detail=f"{model_error_detail(exc)}（本周期已重试{retry}次，共尝试{retry+1}轮）"
-                log.warning('model call: %s',error_detail)
+                last_error=exc
+                issued=attempts['count']
+                if issued<=before or issued>=AI_CALLS_PER_CYCLE:
+                    break
+                delay=AI_RETRY_DELAYS[min(issued-1,len(AI_RETRY_DELAYS)-1)]
+                log.warning('model call failed (%s/%s); retrying in %ss: %s',issued,AI_CALLS_PER_CYCLE,delay,model_error_detail(exc))
+                time.sleep(delay)
+        if mode!='ai':
+            retry_count=max(0,attempts['count']-1)
+            detail=model_error_detail(last_error) if last_error else '模型调用未发出'
+            error_detail=f"{detail}（本周期已重试{retry_count}次，共发起{attempts['count']}次模型请求）"
+            log.warning('model call: %s',error_detail)
             status='ai_error'
             if last and last['mode']=='ai':
                 with store.session() as db:
