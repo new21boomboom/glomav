@@ -90,7 +90,7 @@ def recent_events(db,limit=130,future_days=0):
 
 
 def translate_event_titles(items):
-    config=runtime.read(); connection=runtime.model(config)
+    config=runtime.read(); connection=runtime.model(config,'translation')
     base=connection['base_url'].rstrip('/')
     endpoint=urlsplit(base)
     if (endpoint.scheme!='https' and (endpoint.scheme!='http' or endpoint.hostname not in ('localhost','127.0.0.1','::1'))) or not endpoint.hostname or endpoint.username or endpoint.password or endpoint.query or endpoint.fragment:
@@ -167,13 +167,26 @@ def effective_signature(snap):
     return store.digest({'version':snap['version'], 'config_revision':snap.get('config_revision',''), 'sectors':[(x['id'],x['primary'],x['point']['id'] if x['point'] else None,[f['side'] for f in x['frames'].values()],{k:evidence_key(k,r) for k,r in x['evidence'].items()}) for x in snap['sectors']],'events':[e['id'] for e in snap['events']],'news_date':snap.get('news_date'),'today_event_ids':snap.get('today_event_ids',[]),'research':[(e['id'],e['status']) for e in snap.get('research_sources',[])],'forecast_targets':snap.get('forecast_targets',[])})
 
 
-def model_enabled():
-    connection=runtime.model()
+def model_enabled(purpose='research'):
+    connection=runtime.model(purpose=purpose)
     return connection['enabled'] and all(connection[k] for k in ('base_url','model','api_key'))
 
 
+def model_error_detail(exc):
+    if isinstance(exc,requests.HTTPError):
+        response=getattr(exc,'response',None)
+        code=response.status_code if response is not None else 'unknown'
+        return f'HTTPError: 模型接口返回 HTTP {code}'
+    if isinstance(exc,requests.ReadTimeout):return 'ReadTimeout: 模型响应超过 95 秒读取时限'
+    if isinstance(exc,requests.ConnectTimeout):return 'ConnectTimeout: 连接模型接口超过 12 秒'
+    if isinstance(exc,requests.Timeout):return f'{type(exc).__name__}: 模型请求超时'
+    if isinstance(exc,requests.ConnectionError):return 'ConnectionError: 无法连接模型接口'
+    if isinstance(exc,ValueError):return f'ValueError: {str(exc)[:150]}'
+    return type(exc).__name__
+
+
 def model_call(snap, documents=()):
-    config=runtime.read(); connection=runtime.model(config)
+    config=runtime.read(); connection=runtime.model(config,'research')
     base=connection['base_url'].rstrip('/')
     url=urlsplit(base)
     if (url.scheme != 'https' and (url.scheme != 'http' or url.hostname not in ('localhost', '127.0.0.1', '::1'))) or not url.hostname or url.username or url.password or url.query or url.fragment:
@@ -368,19 +381,20 @@ def analyse(force=False):
             store.set_setting(db,'analysis_slot',slot)
             review(db)
         return
-    mode='rules';status='rules'
+    mode='rules';status='rules';error_detail=None
     text=rules_copy(snap)
     if enabled:
         try:
             text=model_call(snap,documents)
             mode=status='ai'
         except (requests.RequestException,ValueError,KeyError,TypeError,AttributeError,IndexError) as exc:
-            log.warning('model call: %s%s',type(exc).__name__,f' ({exc})' if isinstance(exc,ValueError) else '')
+            error_detail=model_error_detail(exc)
+            log.warning('model call: %s',error_detail)
             status='ai_error'
             if last and last['mode']=='ai':
                 with store.session() as db:
                     db.execute('BEGIN IMMEDIATE')
-                    db.execute('INSERT INTO checks(stamp,status,report) VALUES(?,?,?)',(store.now(),status,last['id']))
+                    db.execute('INSERT INTO checks(stamp,status,report,detail) VALUES(?,?,?,?)',(store.now(),status,last['id'],error_detail))
                     store.set_setting(db,'analysis_slot',slot)
                     review(db)
                 return
@@ -393,7 +407,7 @@ def analyse(force=False):
             issued_at=store.now()
             rid=db.execute('INSERT INTO reports(stamp,mode,signature,snapshot,narrative) VALUES(?,?,?,?,?)',(issued_at,mode,signature,store.dumps(snap),store.dumps(text))).lastrowid
             if mode=='ai':forecast.save(db,rid,snap,text.get('forecasts',[]),issued_at)
-        db.execute('INSERT INTO checks(stamp,status,report) VALUES(?,?,?)',(store.now(),status,rid))
+        db.execute('INSERT INTO checks(stamp,status,report,detail) VALUES(?,?,?,?)',(store.now(),status,rid,error_detail))
         store.set_setting(db,'analysis_slot',slot)
         review(db)
 

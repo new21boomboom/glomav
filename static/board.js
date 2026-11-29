@@ -1,6 +1,8 @@
+import {heatmaps, initHeatmaps} from './heatmaps.js?v=3';
+
 const el = (id) => document.getElementById(id);
 const main = el('main');
-const pages = ['overview', 'market', 'events', 'reports', 'history'];
+const pages = ['overview', 'market', 'heatmaps', 'events', 'reports', 'history'];
 const timeFormat = new Intl.DateTimeFormat('zh-CN', {timeZone:'Asia/Shanghai', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hourCycle:'h23'});
 const numbers = new Intl.NumberFormat('zh-CN', {maximumFractionDigits:4});
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'})[c]);
@@ -40,9 +42,10 @@ const glossary = () => {
     ['NAV','基金资产净值。'],
     ['bp','基点。']
   ];
-  return `<section class="glossary"><h3>英文缩写词解释</h3><dl>${terms.map(([term,meaning])=>`<div><dt>${term}</dt><dd>${meaning}</dd></div>`).join('')}</dl><p class="glossary-note">ETI 当前并未用于本看板；如果你指的是基金类别，可能想问的是 ETF。</p></section>`;
+  return `<section class="glossary"><h3>英文缩写词解释</h3><dl>${terms.map(([term,meaning])=>`<div><dt>${term}</dt><dd>${meaning}</dd></div>`).join('')}</dl></section>`;
 };
 let current = null, generation=0, cache=null, historyBefore=null, historyDate="";
+let stopHeatmaps;
 let eventSource=[],eventFilter='all',eventSearch='',eventShown=20;
 
 async function api(path, options) {
@@ -128,8 +131,14 @@ function marketCard(s){
 function market(d){
   const groupOrder=['美国股市','中国股市','全球股市','利率','贵金属','外汇','能源','加密货币','宏观'];
   const groups=[...new Set(d.series.map(s=>s.group))].sort((a,b)=>(groupOrder.indexOf(a)<0?groupOrder.length:groupOrder.indexOf(a))-(groupOrder.indexOf(b)<0?groupOrder.length:groupOrder.indexOf(b)));
+  const seriesInGroup=g=>d.series.filter(s=>s.group===g).map((series,index)=>({series,index})).sort((a,b)=>{
+    if(g!=='宏观')return a.index-b.index;
+    const rank=({US:0,OTHER:1,CN:2});
+    const bucket=name=>name.startsWith('美国')?'US':name.startsWith('中国')?'CN':'OTHER';
+    return rank[bucket(a.series.name)]-rank[bucket(b.series.name)]||a.index-b.index;
+  }).map(({series})=>series);
   return `${heading('资产与指标','市场与宏观','覆盖全球主要股市、利率、贵金属、外汇、能源、加密货币与宏观指标。')}<div class="filters" aria-label="按领域筛选"><button class="selected" data-group="all">全部</button>${groups.map(g=>`<button data-group="${esc(g)}">${esc(g)}</button>`).join('')}</div>
-  ${groups.map(g=>`<section class="market-section" data-market-group="${esc(g)}"><h2>${esc(g)}</h2><div class="market-grid">${d.series.filter(s=>s.group===g).map(marketCard).join('')}</div></section>`).join('')}
+  ${groups.map(g=>`<section class="market-section" data-market-group="${esc(g)}"><h2>${esc(g)}</h2><div class="market-grid">${seriesInGroup(g).map(marketCard).join('')}</div></section>`).join('')}
   `;
 }
 function directionalSummary(text, marks=[], extraClass=''){
@@ -217,16 +226,21 @@ async function load(refresh=false){
   if(!refresh)main.setAttribute('aria-busy','true');
   document.querySelectorAll('nav a').forEach(a=>a.getAttribute('href')===`#${route}`?a.setAttribute('aria-current','page'):a.removeAttribute('aria-current'));
   try{
-    const d=route==="history"?null:await api(route);if(id!==generation)return;
+    const d=route==='history'||route==='heatmaps'?null:await api(route);if(id!==generation)return;
     if(route==='overview')cache=d;
     const open=refresh?[...main.querySelectorAll('.sector[open]')].map(x=>x.dataset.sector):[];
-    main.innerHTML=route==="history"?historyPage():({overview,market,events,reports}[route])(d);
+    stopHeatmaps?.();stopHeatmaps=undefined;
+    main.innerHTML=({overview,market,heatmaps,events,reports,history:historyPage}[route])(d);
     if(open.length)main.querySelectorAll('.sector').forEach(x=>{x.open=open.includes(x.dataset.sector);});
     if(route==='reports'&&d.history.length)selectReport(d.history[0].id);if(route==='history')fetchHistory();
     if(route==='events')renderEventList();
     if(current&&current!==route&&!refresh)window.scrollTo(0,0);
+    if(route==='heatmaps')stopHeatmaps=initHeatmaps(main);
     current=route;
-  }catch{if(id===generation&&!refresh)main.innerHTML='<p class="empty">数据暂时不可用。<button class="outline" data-retry>重试</button></p>';}
+  }catch{if(id===generation&&!refresh){
+    stopHeatmaps?.();stopHeatmaps=undefined;
+    main.innerHTML='<p class="empty">数据暂时不可用。<button class="outline" data-retry>重试</button></p>';
+  }}
   finally{if(id===generation)main.setAttribute('aria-busy','false');}
 }
 main.addEventListener('click',(e)=>{

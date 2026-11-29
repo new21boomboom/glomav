@@ -47,12 +47,15 @@ def secret(name, config=None):
     if name in values:return unseal(values[name]) if values[name] else ''
     return os.getenv(SECRET_ENV.get(name,''),'')
 
-def model(config=None):
+def model(config=None,purpose='research'):
     config=read() if config is None else config
     ai=config.get('ai',{})
-    return {'name':ai.get('name','finboard'),'base_url':ai.get('base_url',os.getenv('FINBOARD_AI_BASE_URL','')),
-            'model':ai.get('model',os.getenv('FINBOARD_AI_MODEL','GPT6.1 terra')),'api_key':secret('ai_key',config),
-            'enabled':ai.get('enabled',True)}
+    profile=config.get('translation_ai') if purpose=='translation' else None
+    settings=profile or ai
+    key_name='translation_ai_key' if profile else 'ai_key'
+    return {'name':settings.get('name',ai.get('name','finboard')),'base_url':settings.get('base_url',ai.get('base_url',os.getenv('FINBOARD_AI_BASE_URL',''))),
+            'model':settings.get('model',ai.get('model',os.getenv('FINBOARD_AI_MODEL','GPT6.1 terra'))),'api_key':secret(key_name,config),
+            'enabled':profile.get('enabled',True) if profile is not None else ai.get('enabled',True)}
 
 def prompt(kind,config=None):
     config=read() if config is None else config
@@ -64,3 +67,11 @@ def model_url(base):
     base=base.rstrip('/')
     if not urlsplit(base).path:base+='/v1'
     return base if base.endswith('/chat/completions') else base+'/chat/completions'
+
+def models_url(base):
+    from urllib.parse import urlsplit, urlunsplit
+    parts=urlsplit(base.rstrip('/'))
+    path=parts.path
+    if path.endswith('/chat/completions'):path=path[:-len('/chat/completions')]
+    if not path:path='/v1'
+    return urlunsplit((parts.scheme,parts.netloc,path.rstrip('/')+'/models','',''))

@@ -1,6 +1,7 @@
 import argparse, concurrent.futures, datetime as dt, logging, os, re, sqlite3
 from dataclasses import dataclass, replace
 from urllib.parse import urlsplit
+import requests
 from . import feeds, store, runtime, custom, macro
 from .timing import CN, clock
 
@@ -21,14 +22,14 @@ def tasks(config=None):
         Task('korea','Naver · 韩国 KOSPI 指数',60,feeds.korea_index),
         Task('taiwan','TWSE · 台湾加权指数',720,feeds.taiwan_index),
         Task('silver','SHFE · 白银主力合约',720,feeds.shfe_silver),
-        Task('gold_futures','SHFE · 黄金主力合约',60,feeds.shfe_gold),
+        Task('gold_futures','SHFE · 黄金主力合约',5,feeds.shfe_gold),
         Task('fred','FRED · 美元、VIX 与信用',60,feeds.fred),
         Task('nominal','美国财政部 · 名义收益率',60,lambda:feeds.treasury(False)),
         Task('real','美国财政部 · 实际收益率',60,lambda:feeds.treasury(True)),
         Task('fed_mpt','亚特兰大联储 · 会议加降息概率',60,feeds.fed_probabilities),
         Task('fx','欧洲央行 · 参考汇率',60,feeds.fx),
-        Task('wti','EIA · WTI 现货',120,lambda:feeds.energy('wti','RWTCd')),
-        Task('brent','EIA · Brent 现货',120,lambda:feeds.energy('brent','RBRTED')),
+        Task('wti','EIA · WTI 现货',60,lambda:feeds.energy('wti','RWTCd')),
+        Task('brent','EIA · Brent 现货',60,lambda:feeds.energy('brent','RBRTED')),
         Task('stocks','EIA · 原油库存',120,lambda:feeds.energy('oilstock','WCESTUS1w')),
         Task('btc','Kraken · BTC 日线',60,lambda:feeds.kraken('btc',1440)),
         Task('eth','Kraken · ETH 日线',60,lambda:feeds.kraken('eth',1440)),
@@ -57,7 +58,7 @@ def tasks(config=None):
         Task('google_news','Google 新闻 RSS · 英文与中文',15,feeds.google_news),
     ]
 
-    builtins.extend(Task('index_'+key,'指数 · '+item[1],15,lambda key=key:feeds.market_index(key)) for key,item in feeds.INDEX_QUOTES.items())
+    builtins.extend(Task('index_'+key,'指数 · '+item[1],5,lambda key=key:feeds.market_index(key)) for key,item in feeds.INDEX_QUOTES.items())
     result=[]
     for task in builtins:
         options=config.get('sources',{}).get(task.key,{})
@@ -109,8 +110,8 @@ def collect(force=False,only=None,backfill=False):
 
 
 def translate_events(force=False):
-    from .engine import model_enabled,translate_event_titles
-    if not model_enabled():return
+    from .engine import model_enabled,model_error_detail,translate_event_titles
+    if not model_enabled('translation'):return
     now=dt.datetime.now(store.UTC);local_today=now.astimezone(CN).date();start=(local_today-dt.timedelta(days=14)).isoformat();end=(local_today+dt.timedelta(days=8)).isoformat()
     with store.session() as db:
         job=db.execute("SELECT checked FROM jobs WHERE name='event_translation'").fetchone()
@@ -125,9 +126,10 @@ def translate_events(force=False):
             db.execute("INSERT INTO jobs(name,checked,success,error,failures) VALUES('event_translation',?,?,NULL,0) ON CONFLICT(name) DO UPDATE SET checked=excluded.checked,success=excluded.success,error=NULL,failures=0",(store.now(),store.now()))
         log.info('event_translation: %s titles translated',len(titles))
     except Exception as exc:
+        detail=model_error_detail(exc) if isinstance(exc,requests.RequestException) else f'{type(exc).__name__}: {str(exc)[:150]}'
         with store.session() as db:
-            db.execute("INSERT INTO jobs(name,checked,error,failures) VALUES('event_translation',?,?,1) ON CONFLICT(name) DO UPDATE SET checked=excluded.checked,error=excluded.error,failures=failures+1",(store.now(),type(exc).__name__))
-        log.warning('event_translation: %s',type(exc).__name__)
+            db.execute("INSERT INTO jobs(name,checked,error,failures) VALUES('event_translation',?,?,1) ON CONFLICT(name) DO UPDATE SET checked=excluded.checked,error=excluded.error,failures=failures+1",(store.now(),detail))
+        log.warning('event_translation: %s',detail)
 
 
 def main():

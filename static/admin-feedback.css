@@ -1,0 +1,3 @@
+.model-feedback{min-height:1.6em;margin:10px 0 0;color:#245a78;font-weight:600}
+.model-feedback.success{color:#247044}
+.model-feedback.error{color:#a53434}

@@ -37,7 +37,7 @@ def init():
         CREATE TABLE IF NOT EXISTS jobs(name TEXT PRIMARY KEY, checked TEXT, success TEXT, error TEXT, failures INTEGER DEFAULT 0);
         CREATE TABLE IF NOT EXISTS config(key TEXT PRIMARY KEY,value TEXT);
         CREATE TABLE IF NOT EXISTS reports(id INTEGER PRIMARY KEY, stamp TEXT, mode TEXT, signature TEXT, snapshot TEXT, narrative TEXT);
-        CREATE TABLE IF NOT EXISTS checks(id INTEGER PRIMARY KEY, stamp TEXT, status TEXT, report INTEGER);
+        CREATE TABLE IF NOT EXISTS checks(id INTEGER PRIMARY KEY, stamp TEXT, status TEXT, report INTEGER, detail TEXT);
         CREATE TABLE IF NOT EXISTS outcomes(report INTEGER, sector TEXT, horizon TEXT, realised REAL, hit INTEGER, endperiod TEXT, PRIMARY KEY(report,sector,horizon));
         CREATE TABLE IF NOT EXISTS research_pages(event INTEGER PRIMARY KEY, checked TEXT NOT NULL, excerpt TEXT NOT NULL, FOREIGN KEY(event) REFERENCES events(id));
         CREATE TABLE IF NOT EXISTS ai_forecasts(report INTEGER NOT NULL, sector TEXT NOT NULL, title TEXT NOT NULL, horizon TEXT NOT NULL,
@@ -50,6 +50,9 @@ def init():
         event_columns={row['name'] for row in db.execute('PRAGMA table_info(events)')}
         if 'title_zh' not in event_columns:
             db.execute('ALTER TABLE events ADD COLUMN title_zh TEXT')
+        check_columns={row['name'] for row in db.execute('PRAGMA table_info(checks)')}
+        if 'detail' not in check_columns:
+            db.execute('ALTER TABLE checks ADD COLUMN detail TEXT')
 
 def put(db,series,period,value,url,amount=None,published=None,*,allowed=None):
     value=float(value)

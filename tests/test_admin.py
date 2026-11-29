@@ -1,5 +1,6 @@
 import datetime as dt
 import json, os, tempfile, unittest
+import requests
 from unittest.mock import patch, Mock
 from fastapi.testclient import TestClient
 from api import store, runtime, custom, engine
@@ -86,6 +87,74 @@ class AdminTests(unittest.TestCase):
         self.assertEqual(self.save({'ai':{'clear_key':True}}).status_code,200)
         self.assertFalse(runtime.model()['api_key'])
 
+    def test_research_translation_profiles_and_interval_are_independent(self):
+        self.login()
+        defaults=self.client.get('/api/admin/config').json()
+        self.assertTrue(defaults['ai']['enabled'])
+        self.assertTrue(defaults['translation_ai']['enabled'])
+        response=self.save({'interval':45,'ai':{'name':'research','model':'research-model','api_key':'research-secret','enabled':False},
+            'translation_ai':{'name':'translation','model':'translation-model','api_key':'translation-secret','enabled':True}})
+        self.assertEqual(response.status_code,200,response.text)
+        self.assertEqual(self.client.get('/api/admin/config').json()['interval'],45)
+        self.assertFalse(runtime.model()['enabled'])
+        self.assertTrue(runtime.model(purpose='translation')['enabled'])
+        self.assertEqual(runtime.model()['model'],'research-model')
+        self.assertEqual(runtime.model()['api_key'],'research-secret')
+        self.assertEqual(runtime.model(purpose='translation')['model'],'translation-model')
+        self.assertEqual(runtime.model(purpose='translation')['api_key'],'translation-secret')
+        payload=self.client.get('/api/admin/config').text
+        self.assertNotIn('research-secret',payload)
+        self.assertNotIn('translation-secret',payload)
+        self.assertEqual(self.save({'ai':{'enabled':True},'translation_ai':{'enabled':False}}).status_code,200)
+        self.assertTrue(runtime.model()['enabled'])
+        self.assertFalse(runtime.model(purpose='translation')['enabled'])
+        self.assertEqual(self.save({'interval':47}).status_code,422)
+
+    def test_translation_requests_use_independent_model_and_keep_legacy_fallback(self):
+        self.login()
+        self.assertEqual(runtime.model(purpose='translation')['model'],'example-model')
+        response=self.save({'translation_ai':{'name':'translator','base_url':'https://translate.example/v1','model':'translation-model','api_key':'translation-secret'}})
+        self.assertEqual(response.status_code,200,response.text)
+        reply=Mock();reply.raise_for_status.return_value=None
+        reply.json.return_value={'choices':[{'message':{'content':json.dumps({'items':[{'id':7,'title_zh':'\u4e2d\u6587\u6807\u9898'}]})}}]}
+        with patch('api.engine.requests.post',return_value=reply) as post:
+            self.assertEqual(engine.translate_event_titles([{'id':7,'title':'English headline'}]),{7:'\u4e2d\u6587\u6807\u9898'})
+        self.assertEqual(post.call_args.args[0],'https://translate.example/v1/chat/completions')
+        self.assertEqual(post.call_args.kwargs['json']['model'],'translation-model')
+        self.assertEqual(post.call_args.kwargs['headers']['Authorization'],'Bearer translation-secret')
+
+    def test_model_list_and_test_endpoints_use_configured_profile_without_exposing_key(self):
+        self.login()
+        body={'profile':'research','base_url':'https://model.example/v1','model':'','api_key':''}
+        listing=Mock();listing.status_code=200;listing.json.return_value={'data':[{'id':'alpha'},{'id':'beta'}]}
+        with patch('api.admin.requests.get',return_value=listing) as get:
+            response=self.client.post('/api/admin/models',json=body,headers=self.headers)
+        self.assertEqual(response.status_code,200,response.text)
+        self.assertEqual(response.json()['models'],['alpha','beta'])
+        self.assertEqual(get.call_args.args[0],'https://model.example/v1/models')
+        reply=Mock();reply.json.return_value={'choices':[{'message':{'content':'OK'}}]}
+        with patch('api.admin.requests.post',return_value=reply) as post:
+            response=self.client.post('/api/admin/model-test',json={**body,'model':'example-model'},headers=self.headers)
+        self.assertEqual(response.status_code,200,response.text)
+        self.assertTrue(response.json()['ok'])
+        self.assertEqual(post.call_args.kwargs['headers']['Authorization'],'Bearer private-original-key')
+        self.assertNotIn('private-original-key',response.text)
+        missing_model=self.client.post('/api/admin/model-test',json=body,headers=self.headers)
+        self.assertEqual(missing_model.status_code,422)
+
+    def test_analysis_failure_detail_is_saved_for_management_page(self):
+        self.login()
+        with store.session() as db:
+            db.execute("INSERT INTO reports(stamp,mode,signature,snapshot,narrative) VALUES(?,?,?,?,?)",(store.now(),'ai','old','{"sectors":[]}','{}'))
+        with patch('api.engine.research.collect',return_value=([],[])), patch('api.engine.model_call',side_effect=requests.ReadTimeout()), patch('api.engine.review'):
+            engine.analyse(force=True)
+        with store.session() as db:
+            check=db.execute('SELECT status,detail FROM checks ORDER BY id DESC LIMIT 1').fetchone()
+        self.assertEqual(check['status'],'ai_error')
+        self.assertIn('ReadTimeout',check['detail'])
+        self.assertIn('95',check['detail'])
+        self.assertIn('ReadTimeout',self.client.get('/api/admin/config').json()['ai_status']['detail'])
+
     def test_ticker_selection_order_and_no_public_job_status(self):
         self.login();self.assertEqual(self.save({'tickers':['vix','real10','csi300']}).status_code,200)
         result=self.client.get('/api/overview').json()
@@ -104,7 +173,7 @@ class AdminTests(unittest.TestCase):
         self.assertNotEqual(before,after)
         self.assertEqual(runtime.prompt('research'),'只使用数据，返回原有结构。')
         self.assertEqual(runtime.model()['model'],'new-model')
-        self.assertEqual(self.save({'interval':45}).status_code,422)
+        self.assertEqual(self.save({'interval':47}).status_code,422)
 
     def test_root_model_url_and_dynamic_prompt_are_used(self):
         self.assertEqual(runtime.model_url('https://provider.example'),'https://provider.example/v1/chat/completions')

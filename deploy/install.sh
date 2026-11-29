@@ -26,6 +26,7 @@ if [[ ! -e /etc/finboard/allowed.conf ]]; then
   printf 'allow 127.0.0.1;\nallow ::1;\nallow %s;\ndeny all;\n' "$client_ip" > /etc/finboard/allowed.conf
 fi
 for unit in deploy/*.service deploy/*.timer; do install -m 0644 "$unit" /etc/systemd/system/; done
+install -m 0644 deploy/heatmap-widget.conf /etc/finboard/heatmap-widget.conf
 install -m 0644 deploy/nginx.conf /etc/finboard/nginx.conf
 vhost=/etc/nginx/sites-available/codex-homepage
 if ! grep -Fq '/etc/finboard/nginx.conf' "$vhost"; then

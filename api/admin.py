@@ -1,6 +1,7 @@
 """Private management endpoints and single administrator sessions."""
 import datetime as dt
 import hashlib, hmac, json, secrets, sqlite3
+import requests
 from urllib.parse import urlsplit
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse
@@ -108,9 +109,13 @@ def view(config,db):
     from .catalog import registry
     from .worker import tasks
     from .engine import SECTORS
-    model=runtime.model(config)
+    model=runtime.model(config,'research')
     model.pop('api_key')
     model['key_configured']=bool(runtime.secret('ai_key',config))
+    translation_model=runtime.model(config,'translation')
+    translation_model.pop('api_key')
+    translation_model['key_configured']=bool(runtime.secret('translation_ai_key',config) if 'translation_ai' in config else runtime.secret('ai_key',config))
+    translation_model['inherited']='translation_ai' not in config
     last={row['name']:dict(row) for row in db.execute('SELECT * FROM jobs')}
     sources=[]
     for task in tasks(config):
@@ -123,7 +128,7 @@ def view(config,db):
     for source in config.get('custom_sources',[]):
         customs.append({k:v for k,v in source.items() if k!='auth_secret'}|{'key_configured':bool(source.get('auth_secret'))})
     ai_job=last.get('event_translation',{})
-    check=db.execute('SELECT stamp,status FROM checks ORDER BY id DESC LIMIT 1').fetchone()
+    check=db.execute('SELECT stamp,status,detail FROM checks ORDER BY id DESC LIMIT 1').fetchone()
     return {'interval':int(store.setting(db,'interval',30)),'ai':model,
         'prompts':{'research':runtime.prompt('research',config),'translation':runtime.prompt('translation',config)},
         'defaults':{'prompts':{'research':runtime.DEFAULT_RESEARCH,'translation':runtime.DEFAULT_TRANSLATION},'tickers':runtime.DEFAULT_TICKERS},
@@ -132,6 +137,7 @@ def view(config,db):
         'sources':sources,'custom_sources':customs,'groups':list(custom.MARKET_GROUP_ORDER),
         'sectors':[{'key':s.key,'name':s.name} for s in SECTORS],
         'alpaca':{'key_configured':bool(runtime.secret('alpaca_key',config)),'secret_configured':bool(runtime.secret('alpaca_secret',config))},
+        'translation_ai':translation_model,
         'ai_status':dict(check) if check else None,'translation_status':{k:ai_job.get(k) for k in ('checked','success','error','failures')}}
 
 @router.get('/api/admin/config')
@@ -141,24 +147,34 @@ def config_get(user=Depends(auth)):
 def apply_settings(data,config,db):
     changed=False
     if 'interval' in data:
-        if data['interval'] not in (30,60):raise ValueError('检查频率请选择 30 或 60 分钟')
-        store.set_setting(db,'interval',data['interval'])
-    if 'ai' in data:
-        ai=data['ai'];previous=runtime.model(config)
-        saved={key:str(ai.get(key,previous[key])).strip() for key in ('name','base_url','model')}
-        saved['enabled']=bool(ai.get('enabled',previous['enabled']))
+        interval=int(data['interval'])
+        if interval<5 or interval>10080 or interval%5:raise ValueError('检查频率须为 5 至 10080 分钟，且为 5 的倍数')
+        store.set_setting(db,'interval',interval)
+    for field,purpose,secret_name in (('ai','research','ai_key'),('translation_ai','translation','translation_ai_key')):
+        if field not in data:continue
+        profile=data[field]
+        previous=runtime.model(config,purpose)
+        saved={key:str(profile.get(key,previous[key])).strip() for key in ('name','base_url','model')}
         if not saved['name'] or not saved['model'] or len(saved['model'])>150 or len(saved['name'])>80:raise ValueError('服务名称和模型不能为空')
-        if saved['base_url']:
-            p=urlsplit(saved['base_url'])
-            if p.scheme!='https' or not p.hostname or p.username or p.password or p.query or p.fragment:raise ValueError('大模型 API 必须为 HTTPS 地址')
-            if len(saved['base_url'])>2048:raise ValueError('API 地址过长')
-        token=str(ai.get('api_key','')).strip()
+        if not saved['base_url']:raise ValueError('大模型 API 地址不能为空')
+        parsed=urlsplit(saved['base_url'])
+        if parsed.scheme!='https' or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:raise ValueError('大模型 API 必须为 HTTPS 地址')
+        if len(saved['base_url'])>2048:raise ValueError('API 地址过长')
+        token=str(profile.get('api_key','')).strip()
         if len(token)>4096 or '\r' in token or '\n' in token:raise ValueError('API 密钥无效')
-        if urlsplit(saved['base_url']).netloc.lower()!=urlsplit(previous['base_url']).netloc.lower() and not token and not ai.get('clear_key') and runtime.secret('ai_key',config):raise ValueError('更换 API 域名时请重新填写密钥')
-        if token:config.setdefault('secrets',{})['ai_key']=runtime.seal(token)
-        if ai.get('clear_key'):config.setdefault('secrets',{})['ai_key']=''
-        changed=saved!={k:previous[k] for k in saved} or bool(token) or bool(ai.get('clear_key'))
-        config['ai']=saved
+        if parsed.netloc.lower()!=urlsplit(previous['base_url']).netloc.lower() and not token and not profile.get('clear_key') and previous['api_key']:
+            raise ValueError('更换 API 域名时请重新填写密钥')
+        if token:config.setdefault('secrets',{})[secret_name]=runtime.seal(token)
+        elif profile.get('clear_key'):config.setdefault('secrets',{})[secret_name]=''
+        elif previous['api_key'] and secret_name=='translation_ai_key' and secret_name not in config.get('secrets',{}):
+            config.setdefault('secrets',{})[secret_name]=runtime.seal(previous['api_key'])
+        if purpose=='research':
+            saved['enabled']=bool(profile.get('enabled',previous['enabled']))
+            changed=changed or saved!={key:previous[key] for key in saved} or bool(token) or bool(profile.get('clear_key'))
+        else:
+            saved['enabled']=bool(profile.get('enabled',previous['enabled']))
+            changed=changed or ('translation_ai' not in config or saved!=config.get('translation_ai') or bool(token) or bool(profile.get('clear_key')))
+        config[field]=saved
     if 'prompts' in data:
         prompts=data['prompts']
         for key in ('research','translation'):
@@ -188,6 +204,66 @@ def apply_settings(data,config,db):
             if data['alpaca'].get('clear_'+name):config.setdefault('secrets',{})['alpaca_'+name]=''
     if changed:config['analysis_revision']=secrets.token_hex(8)
     runtime.write(db,config)
+
+def model_settings(data,config,require_model=True):
+    purpose=data.get('profile')
+    if purpose not in ('research','translation'):raise ValueError('模型用途无效')
+    previous=runtime.model(config,purpose)
+    base=str(data.get('base_url',previous['base_url'])).strip()
+    model=str(data.get('model',previous['model'])).strip()
+    token=str(data.get('api_key','')).strip()
+    if not base or len(base)>2048:raise ValueError('请填写 API 地址')
+    parsed=urlsplit(base)
+    if parsed.scheme!='https' or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise ValueError('大模型 API 必须为 HTTPS 地址')
+    if (require_model and not model) or len(model)>150:raise ValueError('请填写模型名称')
+    if len(token)>4096 or '\r' in token or '\n' in token:raise ValueError('API 密钥无效')
+    if parsed.netloc.lower()!=urlsplit(previous['base_url']).netloc.lower() and not token:
+        raise ValueError('更换 API 域名时请重新填写密钥')
+    token=token or previous['api_key']
+    if not token:raise ValueError('请填写 API 密钥')
+    return {'base_url':base,'model':model,'api_key':token}
+
+def provider_error(exc):
+    if isinstance(exc,requests.HTTPError):
+        response=getattr(exc,'response',None)
+        code=response.status_code if response is not None else 'unknown'
+        return f'模型服务返回 HTTP {code}'
+    if isinstance(exc,requests.Timeout):return '连接或等待模型服务响应超时'
+    if isinstance(exc,requests.ConnectionError):return '无法连接模型服务，请检查 API 地址和网络'
+    return '模型服务响应格式无效'
+
+@router.post('/api/admin/models')
+async def model_list(request:Request,user=Depends(auth)):
+    data=await body(request)
+    with store.session() as db:settings=checked(lambda payload,current:model_settings(payload,current,require_model=False),data,runtime.read(db))
+    url=runtime.models_url(settings['base_url'])
+    try:
+        response=requests.get(url,headers={'Authorization':'Bearer '+settings['api_key']},timeout=(8,15),allow_redirects=False)
+        if response.status_code in (404,405,501):return {'models':[],'note':'服务未提供模型列表接口，可直接填写模型名称。'}
+        response.raise_for_status()
+        result=response.json()
+        rows=result.get('data',[]) if isinstance(result,dict) else []
+        models=list(dict.fromkeys(item['id'] for item in rows if isinstance(item,dict) and isinstance(item.get('id'),str) and item['id'] and len(item['id'])<=150))
+        return {'models':models[:500],'note':'' if models else '未发现可选模型，可直接填写模型名称。'}
+    except requests.RequestException as exc:raise HTTPException(502,provider_error(exc))
+    except (ValueError,TypeError):raise HTTPException(502,'模型列表响应格式无效')
+
+@router.post('/api/admin/model-test')
+async def model_test(request:Request,user=Depends(auth)):
+    data=await body(request)
+    with store.session() as db:settings=checked(model_settings,data,runtime.read(db))
+    try:
+        response=requests.post(runtime.model_url(settings['base_url']),headers={'Authorization':'Bearer '+settings['api_key']},json={
+            'model':settings['model'],'messages':[{'role':'user','content':'Reply with OK.'}],'temperature':0,'max_tokens':8,
+        },timeout=(8,30),allow_redirects=False)
+        response.raise_for_status()
+        result=response.json()
+        if not result.get('choices') or not result['choices'][0].get('message',{}).get('content'):
+            raise HTTPException(502,'模型接口未返回有效文本')
+        return {'ok':True,'message':'模型连接正常，已收到回复。'}
+    except requests.RequestException as exc:raise HTTPException(504 if isinstance(exc,requests.Timeout) else 502,provider_error(exc))
+    except (ValueError,KeyError,TypeError,IndexError):raise HTTPException(502,'模型接口响应格式无效')
 
 @router.put('/api/admin/config')
 async def config_put(request:Request,user=Depends(auth)):
