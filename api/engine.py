@@ -291,7 +291,7 @@ def model_call(snap, documents=(), _reference_retry=False, _reference_error=None
     en_series={'sp500':'S&P 500','nasdaq100':'Nasdaq 100','nasdaq':'Nasdaq Composite','sox':'Philadelphia Semiconductor Index','nqintel':'Nasdaq CTA Artificial Intelligence Index','nqrobo':'Nasdaq CTA AI & Robotics Index','csi300':'CSI 300','sse':'Shanghai Composite','chinext':'ChiNext','hsi_daily':'Hang Seng Index','hstech':'Hang Seng Tech Index','stoxx50':'Euro Stoxx 50','nikkei225':'Nikkei 225','taiwan':'Taiwan Weighted Index','kospi':'KOSPI','real10':'US 10-year real yield','us10':'US 10-year Treasury yield','us2':'US 2-year Treasury yield','cn10':'China 10-year government bond yield','au_main':'Shanghai gold futures main contract','silver':'Shanghai silver futures main contract','wti':'WTI crude oil','brent':'Brent crude oil','btc':'Bitcoin','eth':'Ethereum','vix':'VIX volatility index','hy_oas':'US high-yield option-adjusted spread','fed_hike_prob':'Market-implied Fed hike probability','fed_cut_prob':'Market-implied Fed cut probability','usdcny':'USD/CNY','eurusd':'EUR/USD','usdjpy':'USD/JPY','dollar':'US dollar index'}
     for sector in snap['sectors']:
         evidence={str(row['id']):{**{k:row.get(k) for k in ('name','source','value','unit','period','freq','previous','previous_period','amount','published','seen')},'name':en_series.get(key,key) if lang=='en' else row['name']} for key,row in sector['evidence'].items()}
-        body['sectors'].append({'id':sector['id'],'name':en_sectors.get(sector['id'],sector['name']) if lang=='en' else sector['name'],'directions':{k:(v['direction'] if lang=='zh' else {'偏强':'bullish','偏弱':'bearish','震荡':'range-bound','收益率上行':'yield higher','收益率下行':'yield lower','实际利率上行':'real yields higher','实际利率下行':'real yields lower','人民币走强':'yuan stronger','人民币走弱':'yuan weaker'}.get(v['direction'],v['direction'])) for k,v in sector['frames'].items()},'focus':('Assess this market using its supplied price, rates, and event evidence; state uncertainty.' if lang=='en' else sector['focus']),'data':evidence})
+        body['sectors'].append({'id':sector['id'],'name':en_sectors.get(sector['id'],sector['name']) if lang=='en' else sector['name'],'directions':{k:(v['direction'] if lang=='zh' else {'偏强':'bullish','偏弱':'bearish','震荡':'range-bound','收益率上行':'yield higher','收益率下行':'yield lower','实际利率上行':'real yields higher','实际利率下行':'real yields lower','人民币走强':'yuan stronger','人民币走弱':'yuan weaker'}.get(v['direction'],v['direction'])) for k,v in sector['frames'].items()},'focus':('Assess this market using its supplied price, rates, and event evidence; state uncertainty.' if lang=='en' else sector['focus']),'allowed_refs':sorted(row['id'] for row in sector['evidence'].values()),'data':evidence})
     rates=next((sector for sector in snap['sectors'] if sector['id']=='rates'),{'evidence':{}})['evidence']
     body['us_policy_expectations']=[{'type':('rate hike' if key=='fed_hike_prob' else 'rate cut') if lang=='en' else ('加息' if key=='fed_hike_prob' else '降息'),'meeting_date':row.get('published'),'as_of':row['period'],'probability_pct':row['value'],'previous_pct':row.get('previous'),'previous_as_of':row.get('previous_period')} for key in ('fed_hike_prob','fed_cut_prob') if (row:=rates.get(key))]
     china_rates=next((sector for sector in snap['sectors'] if sector['id']=='cn_rates'),{})
@@ -304,6 +304,7 @@ def model_call(snap, documents=(), _reference_retry=False, _reference_error=None
     sys=runtime.prompt('research_'+lang,config)
     if _reference_error:
         sys+=('\nPrevious evidence references were invalid. Correct refs and return the complete JSON. Validation: ' if lang=='en' else '\n上次输出的证据引用不合规，请仅修正 refs 后重新完整输出 JSON。校验信息：')+_reference_error
+    sys+=('\nFor every sector, refs must contain only integer IDs listed in that same sector item’s allowed_refs array. Never copy IDs from another sector, events, or news. allowed_refs is the complete per-sector whitelist; use [] when no supplied evidence is relevant.' if lang=='en' else '\n每个领域的 refs 只能填写该领域对象 allowed_refs 数组中的整数 ID。不得复制其他领域、events 或 news 的编号。allowed_refs 是该领域唯一且完整的引用白名单；没有相关证据时 refs 返回空数组。')
     if 'news_window_start' in snap or 'news_date' in snap:
         sys+=(' Include news_summary_directions using the same direction annotation format.' if lang=='en' else ' 新闻总结也必须提供 news_summary_directions，标注方式相同。')
         guidance=runtime.NEWS_RESEARCH
@@ -341,9 +342,12 @@ def model_call(snap, documents=(), _reference_retry=False, _reference_error=None
         fields={k:item[k].strip() for k in ('thesis','counter','action')}
         if any(not c or len(c)>95 for c in fields.values()):raise ValueError('model text invalid')
         refs=item.get('refs')
-        ids=refs if isinstance(refs,list) and all(type(i)==int for i in refs) else []
-        unique=set(ids)
-        invalid=not isinstance(refs,list) or (not ids and bool(expected[key])) or not unique<=expected[key] or len(ids)>12
+        refs_are_ints=isinstance(refs,list) and all(type(i)==int for i in refs)
+        unsupported=[i for i in refs if type(i)!=int or i not in expected[key]] if isinstance(refs,list) else []
+        ids=list(dict.fromkeys(i for i in refs if type(i)==int and i in expected[key])) if isinstance(refs,list) else []
+        invalid=not refs_are_ints or (not ids and bool(expected[key])) or len(ids)>12
+        if unsupported and ids:
+            log.warning('discarding unsupported model evidence references for %s: %s',key,store.dumps(unsupported)[:300])
         if invalid:
             received=refs if isinstance(refs,list) else [type(refs).__name__]
             detail=f"{key}: received={store.dumps(received)[:300]}, available={store.dumps(sorted(expected[key]))[:500]}"

@@ -75,7 +75,7 @@ function spark(points){
 function ticker(item){
   const p=item.points.at(-1), d=delta(item.points,item.unit,item.key);
   const name=localizeLabel(item.key==='vix'?'VIX恐慌指数':item.name);
-  return `<article class="ticker"><div class="ticker-label">${esc(name)}</div><div class="ticker-val mono">${fmt(p?.value)}</div><div class="ticker-meta"><b class="${d.side>0?'pos':d.side<0?'neg':''}">${d.text}</b><span>${esc(item.freq)} · ${formatTime(p?.period)}</span></div>${spark(item.points)}</article>`;
+  return `<article class="ticker"><div class="ticker-label">${esc(name)}</div><div class="ticker-val mono">${fmt(p?.value)}</div>${spark(item.points)}<div class="ticker-meta"><b class="${d.side>0?'pos':d.side<0?'neg':''}">${d.text}</b><span>${esc(item.freq)} · ${formatTime(p?.period)}</span></div></article>`;
 }
 function condition(frame, unit, next, showGuidance=true){
   if(frame.side==null) return `<p>${esc(frame.reason)}</p>`;
@@ -152,7 +152,7 @@ function marketCard(s){
   const p = s.points.at(-1);const d=delta(s.points,s.unit,s.key);
   const trendClass=d.side>0?'up':d.side<0?'down':'flat';
   const state=!p?'未取得':!s.fresh?'数据滞后':s.clock?.state==='休市'?'最近收盘':s.freq.includes('分钟')&&s.clock?.state==='交易中'?'盘中':'已更新';
-  return `<details class="market-card"><summary><span><b>${esc(s.name)}</b><small>${esc(s.source)} · ${esc(s.freq)}</small></span>${chip(p?(s.fresh?s.clock.state:'数据滞后'):'未取得',p&&s.fresh?trendClass:'muted')}<strong class="mono">${fmt(p?.value)}<small>${esc(s.unit)}</small></strong>${spark(s.points)}<small><b class="${d.side>0?'pos':d.side<0?'neg':''}">${d.text}</b> · ${formatTime(p?.period)}</small><small class="market-observation">${state} · 观测 ${formatTime(p?.period)} · 采集 ${formatTime(p?.seen)}</small></summary><div class="market-more">${p?`<p>${link(p.url,'原始来源')} · 数据期 ${formatTime(p.period)} · 采集 ${formatTime(p.seen)}${p.published?` · 发布 ${formatTime(p.published)}`:''}</p><table><thead><tr><th>数据期</th><th>值</th></tr></thead><tbody>${s.points.slice(-12).reverse().map(x=>`<tr><td>${formatTime(x.period)}</td><td class="mono">${fmt(x.value)}</td></tr>`).join('')}</tbody></table>`:'等待首条有效记录。'}</div></details>`;
+  return `<details class="market-card"><summary><span><b>${esc(s.name)}</b><small>${esc(s.source)} · ${esc(s.freq)}</small></span>${chip(p?(s.fresh?s.clock.state:'数据滞后'):'未取得',p&&s.fresh?trendClass:'muted')}<strong class="mono">${fmt(p?.value)}<small>${esc(s.unit)}</small></strong>${spark(s.points)}<small class="market-observation"><b class="${d.side>0?'pos':d.side<0?'neg':''}">${d.text}</b><span class="market-period-status">${formatTime(p?.period)} · ${state}</span><span class="market-collected">采集 ${formatTime(p?.seen)}</span></small></summary><div class="market-more">${p?`<p>${link(p.url,'原始来源')} · 数据期 ${formatTime(p.period)} · 采集 ${formatTime(p.seen)}${p.published?` · 发布 ${formatTime(p.published)}`:''}</p><table><thead><tr><th>数据期</th><th>值</th></tr></thead><tbody>${s.points.slice(-12).reverse().map(x=>`<tr><td>${formatTime(x.period)}</td><td class="mono">${fmt(x.value)}</td></tr>`).join('')}</tbody></table>`:'等待首条有效记录。'}</div></details>`;
 }
 function market(d){
   const groupOrder=['美国股市','中国股市','全球股市','利率','贵金属','外汇','能源','加密货币','宏观'];

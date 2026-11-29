@@ -14,3 +14,32 @@
 @media(max-width:600px){.cross-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}.cross-item{padding:7px}.cross-item b{font-size:11px}.cross-item small{font-size:9px}}
 
 .market-observation{font-size:10px;line-height:1.5;overflow-wrap:anywhere}
+
+.ticker{padding:14px 14px 10px}
+.ticker-label{margin-bottom:3px}
+.ticker-val{margin:7px 0 3px}
+.ticker .spark{height:34px;margin:7px 0 6px}
+.ticker-meta{gap:4px 7px;line-height:1.5}
+.market-card summary{gap:8px;padding:13px}
+.market-card summary strong{margin:2px 0}
+.market-card .spark{margin-top:5px;margin-bottom:2px}
+.market-card summary .market-observation{margin-top:2px;line-height:1.6}
+.ticker-meta>b,.market-card summary .market-observation>b{font-size:13px;font-weight:750;font-variant-numeric:tabular-nums}
+@media(max-width:600px){
+  .ticker{padding:10px 8px 8px}
+  .ticker .spark{height:23px;margin:6px 0 5px}
+  .market-card summary{gap:7px 6px;padding:9px}
+  .ticker-meta>b,.market-card summary .market-observation>b{font-size:12px}
+}
+.ticker-meta{align-items:flex-end;justify-content:space-between}
+.ticker-meta>b{flex:none}
+.ticker-meta>span{margin-left:auto;text-align:right}
+.market-card summary .market-observation>b{flex:none}
+.market-card summary .market-observation{display:grid!important;grid-template-columns:max-content minmax(0,1fr) max-content;align-items:end;gap:4px 8px}
+.market-card summary .market-period-status{min-width:0;text-align:center;overflow-wrap:anywhere}
+.market-card summary .market-collected{text-align:right;overflow-wrap:anywhere}
+@media(max-width:600px){
+  .market-card summary .market-observation{grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr) minmax(0,1fr);gap:4px;font-size:9px}
+  .market-card summary .market-observation>b{font-size:11px}
+  .market-card summary .market-collected{font-size:9px}
+}

@@ -325,6 +325,7 @@ class RuleTests(unittest.TestCase):
             self.assertEqual(output['market_summary_directions'][0]['direction'], 'down')
             sent = json.loads(request.call_args.kwargs['json']['messages'][1]['content'])
             self.assertEqual(sent['sectors'][0]['data']['23']['previous'], 120)
+            self.assertEqual(sent['sectors'][0]['allowed_refs'], [23])
             self.assertIn('1000',request.call_args.kwargs['json']['messages'][0]['content'])
             answer['market_summary'] = '震' * 999 + '。'
             self.assertEqual(model_call(snapshot)['market_summary'], answer['market_summary'])
@@ -371,6 +372,35 @@ class RuleTests(unittest.TestCase):
         retry_prompt = request.call_args_list[1].kwargs['json']['messages'][0]['content']
         self.assertIn('available=[23]', retry_prompt)
         self.assertIn('JSON 整数数组', retry_prompt)
+
+    def test_ai_discards_unsupported_ids_when_valid_evidence_references_remain(self):
+        import json
+        import os
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from api.engine import model_call
+
+        snapshot = {'version': RULE_VERSION, 'lang': 'en', 'events': [], 'sectors': [{
+            'id': 'us', 'name': 'US equities', 'focus': 'Assess the supplied evidence.',
+            'frames': {'short': {'direction': 'range'}, 'swing': {'direction': 'range'}},
+            'evidence': {'jobs': {'id': 23, 'name': 'Jobs', 'source': 'BLS', 'value': 90}},
+        }]}
+        answer = {'market_summary': 'US equities remain range-bound pending fresh data.', 'sectors': [{
+            'id': 'us', 'thesis': 'Employment growth moderated.', 'counter': 'One report is not a trend.',
+            'action': 'Wait for another release.', 'refs': [23, 1024],
+        }]}
+        response = SimpleNamespace(ok=True, is_redirect=False, raise_for_status=lambda: None,
+            json=lambda: {'choices': [{'message': {'content': json.dumps(answer)}}]})
+        config = {'FINBOARD_AI_BASE_URL': 'https://model.example/v1', 'FINBOARD_AI_MODEL': 'test-model', 'FINBOARD_AI_API_KEY': 'private-test-key'}
+        with patch.dict(os.environ, config), patch('api.engine.requests.post', return_value=response) as request:
+            with self.assertLogs('finboard', level='WARNING'):
+                output = model_call(snapshot)
+        self.assertEqual(output['us']['refs'], [23])
+        self.assertEqual(request.call_count, 1)
+        sent = json.loads(request.call_args.kwargs['json']['messages'][1]['content'])
+        self.assertEqual(sent['sectors'][0]['allowed_refs'], [23])
+        system = request.call_args.kwargs['json']['messages'][0]['content']
+        self.assertIn('same sector item’s allowed_refs array', system)
 
     def test_nbs_calendar_keeps_monthly_releases_distinct_and_uses_official_times(self):
         import datetime as dt
