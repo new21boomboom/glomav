@@ -256,6 +256,19 @@ class AdminTests(unittest.TestCase):
             runtime.ensure_prompts(db)
             self.assertEqual(runtime.read(db)['prompts']['research_en'],'Keep my custom English instructions.')
 
+    def test_research_prompt_summary_limit_is_migrated(self):
+        with store.session() as db:
+            config=runtime.read(db)
+            config.setdefault('prompts',{})['research_zh']='市场总结不超过1000个字符。自定义规则。'
+            config['prompts']['research_en']='Summary limit: 1000 characters. Keep my other instructions.'
+            old_revision=config.get('analysis_revision')
+            runtime.write(db,config)
+            runtime.ensure_prompts(db)
+            upgraded=runtime.read(db)
+        self.assertEqual(upgraded['prompts']['research_zh'],'市场总结不超过499个字符。自定义规则。')
+        self.assertEqual(upgraded['prompts']['research_en'],'Summary limit: 499 characters. Keep my other instructions.')
+        self.assertNotEqual(upgraded.get('analysis_revision'),old_revision)
+
     def test_root_model_url_and_dynamic_prompt_are_used(self):
         self.assertEqual(runtime.model_url('https://provider.example'),'https://provider.example/v1/chat/completions')
         self.assertEqual(runtime.model_url('https://provider.example/v1/'),'https://provider.example/v1/chat/completions')

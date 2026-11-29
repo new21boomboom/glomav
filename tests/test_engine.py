@@ -4,6 +4,12 @@ from api.engine import RULE_VERSION, calculate, effective_signature, threshold
 
 
 class RuleTests(unittest.TestCase):
+    def test_market_summary_character_limit_is_500(self):
+        from api import runtime
+        self.assertEqual(runtime.MARKET_SUMMARY_LIMIT,499)
+        self.assertIn('市场总结不超过499个字符',runtime.DEFAULT_RESEARCH_ZH)
+        self.assertIn('Summary limit: 499 characters',runtime.DEFAULT_RESEARCH_EN)
+
     def test_language_analysis_failures_are_isolated(self):
         from unittest.mock import patch
         from api import engine
@@ -326,8 +332,8 @@ class RuleTests(unittest.TestCase):
             sent = json.loads(request.call_args.kwargs['json']['messages'][1]['content'])
             self.assertEqual(sent['sectors'][0]['data']['23']['previous'], 120)
             self.assertEqual(sent['sectors'][0]['allowed_refs'], [23])
-            self.assertIn('1000',request.call_args.kwargs['json']['messages'][0]['content'])
-            answer['market_summary'] = '震' * 999 + '。'
+            self.assertIn('499',request.call_args.kwargs['json']['messages'][0]['content'])
+            answer['market_summary'] = '震' * 498 + '。'
             self.assertEqual(model_call(snapshot)['market_summary'], answer['market_summary'])
             answer['market_summary'] += '。'
             with self.assertRaisesRegex(ValueError, 'market summary invalid'):

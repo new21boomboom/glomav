@@ -321,6 +321,9 @@ def model_call(snap, documents=(), _reference_retry=False, _reference_error=None
     if targets:
         body['forecast_targets']=targets
         sys+=('\nAdd forecasts for eligible targets as [sector_id, horizon, [down, flat, up], invalidation]. Probabilities are integers summing to 100; short covers the next 3 observations and swing the next 20. Use raw quote direction. Keep invalidation observable and concise; omit targets without evidence.' if lang=='en' else '\n额外输出 forecasts 数组，为 forecast_targets 的每个领域和周期给独立判断。每条格式 ["领域ID","short或swing",[下行概率,震荡概率,上行概率],"可观察的失效条件"]。概率为整数且合计100；short 为随后3个观察期，swing 为随后20个观察期。方向按原始报价，人民币为美元兑人民币，利率为收益率；概率可以不同于规则方向。优先用数字和可核验事件描述失效条件，80字以内，证据不足允许省略该条，不要补猜。')
+    fixed_summary=policy_market_summary(snap,'')
+    ai_summary_limit=max(0,runtime.MARKET_SUMMARY_LIMIT-len(fixed_summary))
+    sys+=('\nThe complete market_summary shown to the user must be no more than %d characters total, including system-appended rates facts. Keep the AI-written portion at or below %d characters, use concise complete sentences, and never exceed the limit.' if lang=='en' else '\n最终展示的 market_summary 总长度不得超过%d个字符，包括系统自动补充的利率数据。AI 撰写部分不得超过%d个字符；请精炼表达、使用完整句子，绝不超限。') % (runtime.MARKET_SUMMARY_LIMIT,ai_summary_limit)
     payload={'model':connection['model'],'messages':[{'role':'system','content':sys},{'role':'user','content':store.dumps(body)}]}
     if _attempts['count']>=AI_CALLS_PER_CYCLE:raise ValueError('AI request retry limit reached')
     _attempts['count']+=1
@@ -333,7 +336,7 @@ def model_call(snap, documents=(), _reference_retry=False, _reference_error=None
         text=re.sub(r'^```(?:json)?\s*|\s*```$','',text,flags=re.I)
     data=json.loads(text)
     summary=data['market_summary'].strip()
-    if not summary or len(summary)>runtime.MARKET_SUMMARY_LIMIT:raise ValueError('market summary invalid')
+    if not summary or len(summary)>ai_summary_limit:raise ValueError('market summary invalid')
     expected={x['id']:{r['id'] for r in x['evidence'].values()} for x in snap['sectors']}
     output={};event_ids=set(window_ids) if 'news_window_start' in snap or 'news_date' in snap else {e['id'] for e in snap['events']}
     for item in data['sectors']:
