@@ -1,4 +1,4 @@
-import {lang,isEnglish,setLanguage,localizeAdminText,localizeAdminTree} from './i18n.js?v=9';
+import {lang,isEnglish,setLanguage,localizeAdminText,localizeAdminTree} from './i18n.js?v=10';
 const $=id=>document.getElementById(id);
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const date=value=>{if(!value)return '—';const locale=isEnglish()?'en-US':'zh-CN';const dateOnly=/^\d{4}-\d{2}-\d{2}$/.test(value);const parsed=dateOnly?(()=>{const [y,m,d]=value.split('-').map(Number);return new Date(y,m-1,d);})():new Date(value);return new Intl.DateTimeFormat(locale,{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(parsed);};

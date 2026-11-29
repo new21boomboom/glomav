@@ -262,7 +262,7 @@ def bls():
     return rows,[]
 
 def fred():
-    series={'DTWEXBGS':'dollar','VIXCLS':'vix','BAMLH0A0HYM2':'hy_oas'};rows=[]
+    series={'DTWEXBGS':'dollar','VIXCLS':'vix','BAMLH0A0HYM2':'hy_oas','NASDAQNQINTEL':'nqintel','NASDAQNQROBO':'nqrobo'};rows=[]
     for code,key in series.items():
         u='https://fred.stlouisfed.org/graph/fredgraph.csv'
         for line in get(u,params={'id':code,'cosd':(dt.date.today()-dt.timedelta(days=180)).isoformat()}).text.splitlines()[1:]:
@@ -465,6 +465,8 @@ def google_news():
     queries=(
         ('"Federal Reserve" OR inflation OR Treasury OR markets when:1d','en-US','US','US:en','English media','美国与全球市场'),
         ('中国人民银行 OR 国家统计局 OR 中国经济 OR A股 OR 港股 when:1d','zh-CN','CN','CN:zh-Hans','中文媒体','中国市场'),
+        ('"artificial intelligence" OR "generative AI" OR "AI chip" OR OpenAI OR Nvidia when:1d','en-US','US','US:en','English media','AI 与科技产业'),
+        ('人工智能 OR 生成式人工智能 OR AI芯片 OR 大模型 OR 算力 when:1d','zh-CN','CN','CN:zh-Hans','中文媒体','AI 与科技产业'),
     )
     items=[]
     for query,language,country,edition,fallback,topic in queries:

@@ -53,8 +53,6 @@ for key,name,group,unit,freq in [
     ('hy_oas','美国高收益债 OAS','宏观','%','日度'),
 ]:
     add(key,name,group,unit,freq,'FRED')
-
-
 INDEX_QUOTES = {
     'sp500':('^GSPC','标普 500 指数','美国股市','XNYS'),
     'nasdaq100':('^NDX','纳斯达克 100 指数','美国股市','XNYS'),
@@ -69,6 +67,8 @@ INDEX_QUOTES = {
 }
 for key,(_,name,group,market) in INDEX_QUOTES.items():
     add(key,name,group,'点','日线','Yahoo Finance · 指数',market)
+for key,name in [('nqintel','纳斯达克 CTA 人工智能指数 · NQINTEL'),('nqrobo','纳斯达克 CTA AI 与机器人指数 · NQROBO')]:
+    add(key,name,'美国股市','点','日线','FRED · Nasdaq','XNYS')
 SERIES['hstech'] = Series('恒生科技指数','中国股市','点','日线','东方财富 · 指数','XHKG')
 add('au_main','黄金主力合约 · SHFE','贵金属','元/克','日收盘','上海期货交易所')
 add('cn10','中国 10 年期国债收益率','利率','%','日度','中债收益率曲线',max_age_days=10)

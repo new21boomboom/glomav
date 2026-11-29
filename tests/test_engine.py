@@ -255,9 +255,23 @@ class RuleTests(unittest.TestCase):
         with patch.object(feeds, 'get', side_effect=lambda *args, **kwargs: Response()):
             rows, items = feeds.google_news()
         self.assertEqual(rows, [])
-        self.assertEqual(len(items), 2)
+        self.assertEqual(len(items), 4)
         self.assertEqual(items[0][2], 'Example News')
         self.assertEqual(items[0][4:6], ('media', '美国与全球市场'))
+        self.assertEqual(sum(item[5]=='AI 与科技产业' for item in items),2)
+
+    def test_fred_collects_nasdaq_ai_and_robotics_indices(self):
+        from unittest.mock import patch
+        from api import feeds
+
+        class Response:
+            text='DATE,VALUE\n2026-11-26,100\n2026-11-27,101\n'
+        with patch.object(feeds,'get',return_value=Response()) as request:
+            rows,_=feeds.fred()
+        self.assertEqual({row[0] for row in rows},{'dollar','vix','hy_oas','nqintel','nqrobo'})
+        self.assertEqual(request.call_count,5)
+        self.assertIn('NASDAQNQINTEL',[call.kwargs['params']['id'] for call in request.call_args_list])
+        self.assertIn('NASDAQNQROBO',[call.kwargs['params']['id'] for call in request.call_args_list])
 
     def test_sec_and_boj_feeds_collect_relevant_official_announcements(self):
         from unittest.mock import patch

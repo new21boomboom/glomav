@@ -1,5 +1,5 @@
 import {heatmaps, initHeatmaps} from './heatmaps.js?v=4';
-import {lang, isEnglish, setLanguage, localizeHtml, localizeLabel} from './i18n.js?v=9';
+import {lang, isEnglish, setLanguage, localizeHtml, localizeLabel} from './i18n.js?v=11';
 
 const el = (id) => document.getElementById(id);
 const main = el('main');

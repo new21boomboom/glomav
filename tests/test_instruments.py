@@ -13,6 +13,11 @@ class InstrumentsTest(unittest.TestCase):
         self.assertFalse(any('ETF' in s.name or '净值' in s.name for s in definitions.values()))
         for sector in SECTORS:
             for key in (*sector.primary,*sector.watched):self.assertIn(key,definitions)
+        self.assertEqual(definitions['nqintel'].group,'美国股市')
+        self.assertEqual(definitions['nqrobo'].group,'美国股市')
+        us_equities=[key for key,series in definitions.items() if series.group=='美国股市']
+        self.assertEqual(us_equities[us_equities.index('sox')+1:us_equities.index('sox')+3],['nqintel','nqrobo'])
+        self.assertTrue({'nqintel','nqrobo'}<=set(next(s for s in SECTORS if s.key=='chips').watched))
         self.assertEqual(definitions['au_main'].unit,'元/克')
         self.assertEqual(next(s for s in SECTORS if s.key=='gold').primary,('au_main',))
 
