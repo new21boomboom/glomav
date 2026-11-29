@@ -1,0 +1,23 @@
+#prompt-form [data-prompt-panel] {
+  padding-top: 8px;
+}
+
+#prompt-form fieldset {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  margin: 20px 0 26px;
+  padding: 0;
+  border: 0;
+}
+
+#prompt-form legend {
+  margin-bottom: 2px;
+  padding: 0;
+  color: var(--ink);
+  font-weight: 700;
+}
+
+#prompt-form fieldset button {
+  justify-self: start;
+}

@@ -77,5 +77,7 @@ class ArchiveTests(unittest.TestCase):
             self.assertEqual(forecast.detail(db,1)[0]['endperiod'],'2026-11-27')
             row=forecast.metrics(db)[0]
             self.assertEqual((row['samples'],row['ai_correct'],row['rule_correct'],row['brier']),(1,1,0,.14))
+            self.assertEqual(len(row['by_sector']),1)
+            self.assertEqual((row['by_sector'][0]['samples'],row['by_sector'][0]['brier']),(1,.14))
             store.put(db,'wti','2026-11-27',90,'https://eia.gov/')
             self.assertEqual(forecast.detail(db,1)[0]['end_value'],105)

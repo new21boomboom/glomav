@@ -32,6 +32,7 @@ def init():
         ''')
         if not db.execute('SELECT 1 FROM admin_account WHERE id=1').fetchone():
             db.execute('INSERT OR IGNORE INTO admin_account VALUES(1,?,?)',('admin',password_hash('admin123')))
+        runtime.ensure_prompts(db)
     runtime.cipher()
 
 def same_origin(request):
@@ -127,18 +128,22 @@ def view(config,db):
     customs=[]
     for source in config.get('custom_sources',[]):
         customs.append({k:v for k,v in source.items() if k!='auth_secret'}|{'key_configured':bool(source.get('auth_secret'))})
-    ai_job=last.get('event_translation',{})
-    check=db.execute('SELECT stamp,status,detail FROM checks ORDER BY id DESC LIMIT 1').fetchone()
+    ai_job=last.get('event_translation_zh',{})
+    en_job=last.get('event_translation_en',{})
+    check=db.execute("SELECT stamp,status,detail FROM checks WHERE lang='zh' ORDER BY id DESC LIMIT 1").fetchone()
+    check_en=db.execute("SELECT stamp,status,detail FROM checks WHERE lang='en' ORDER BY id DESC LIMIT 1").fetchone()
     return {'interval':int(store.setting(db,'interval',30)),'ai':model,
-        'prompts':{'research':runtime.prompt('research',config),'translation':runtime.prompt('translation',config)},
-        'defaults':{'prompts':{'research':runtime.DEFAULT_RESEARCH,'translation':runtime.DEFAULT_TRANSLATION},'tickers':runtime.DEFAULT_TICKERS},
+        'prompts':{**{key:runtime.prompt(key,config) for key in runtime.PROMPT_DEFAULTS},'research':runtime.prompt('research_zh',config),'translation':runtime.prompt('translation_zh',config)},
+        'defaults':{'prompts':runtime.PROMPT_DEFAULTS,'tickers':runtime.DEFAULT_TICKERS},
         'tickers':config.get('tickers',runtime.DEFAULT_TICKERS),
         'series':[{'key':key,'name':s.name,'group':s.group,'unit':s.unit} for key,s in registry(db,config).items()],
         'sources':sources,'custom_sources':customs,'groups':list(custom.MARKET_GROUP_ORDER),
         'sectors':[{'key':s.key,'name':s.name} for s in SECTORS],
         'alpaca':{'key_configured':bool(runtime.secret('alpaca_key',config)),'secret_configured':bool(runtime.secret('alpaca_secret',config))},
         'translation_ai':translation_model,
-        'ai_status':dict(check) if check else None,'translation_status':{k:ai_job.get(k) for k in ('checked','success','error','failures')}}
+        'ai_status':dict(check) if check else None,'ai_status_en':dict(check_en) if check_en else None,
+        'translation_status':{k:ai_job.get(k) for k in ('checked','success','error','failures')},
+        'translation_status_en':{k:en_job.get(k) for k in ('checked','success','error','failures')}}
 
 @router.get('/api/admin/config')
 def config_get(user=Depends(auth)):
@@ -176,13 +181,19 @@ def apply_settings(data,config,db):
             changed=changed or ('translation_ai' not in config or saved!=config.get('translation_ai') or bool(token) or bool(profile.get('clear_key')))
         config[field]=saved
     if 'prompts' in data:
-        prompts=data['prompts']
-        for key in ('research','translation'):
+        prompts=dict(data['prompts'])
+        for legacy,canonical in (('research','research_zh'),('translation','translation_zh')):
+            if legacy in prompts and canonical not in prompts:prompts[canonical]=prompts[legacy]
+        for key in runtime.PROMPT_DEFAULTS:
             if key in prompts:
                 text=str(prompts[key]).strip()
+                if key=='research_zh' and runtime.RESEARCH_RULES not in text:
+                    text+='\n\n'+runtime.RESEARCH_RULES
                 if not text or len(text)>12000:raise ValueError('提示词须为 1 至 12000 字')
-                if key=='research' and text!=runtime.prompt(key,config):changed=True
+                if key.startswith('research_') and text!=runtime.prompt(key,config):changed=True
                 config.setdefault('prompts',{})[key]=text
+                if key=='research_zh':config['prompts']['research']=text
+                if key=='translation_zh':config['prompts']['translation']=text
     if 'tickers' in data:
         from .catalog import registry
         keys=data['tickers'];available=registry(db,config)

@@ -1,7 +1,8 @@
 const widget = document.getElementById('widget');
 const status = document.getElementById('status');
-const kind = location.hash.slice(1);
-const common = {width:'100%', height:'100%', colorTheme:'light', locale:'zh_CN'};
+const [kind,locale='cn'] = location.hash.slice(1).split('-');
+const english=locale==='en';
+const common = {width:'100%', height:'100%', colorTheme:'light', locale:english?'en':'zh_CN'};
 const treemap = {blockColor:'change', hasTopBar:true, isDataSetEnabled:true, isZoomEnabled:true, hasSymbolTooltip:true};
 const charts = new Map([
   ['stocks', ['stock-heatmap', {...treemap, dataSource:'SPX500', blockSize:'market_cap_basic', grouping:'sector', exchanges:[]}]],
@@ -10,14 +11,14 @@ const charts = new Map([
 
 function fail() {
   status.hidden=false;
-  status.textContent='TradingView 图表暂时无法加载。';
+  status.textContent=english?'TradingView chart could not be loaded.':'TradingView 图表暂时无法加载。';
 }
 
 if (kind==='economy'||kind==='forex') {
   const element=kind==='economy'?'tv-economic-map':'tv-forex-table';
   const script=document.createElement('script');
   script.type='module';
-  script.src=`https://widgets.tradingview-widget.com/w/zh_CN/${element}.js`;
+  script.src=`https://widgets.tradingview-widget.com/w/${english?'en':'zh_CN'}/${element}.js`;
   script.addEventListener('error',fail);
   const map=document.createElement(element);
   map.setAttribute('theme','light');

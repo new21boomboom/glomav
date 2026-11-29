@@ -49,6 +49,7 @@ def tasks(config=None):
         Task('pbc_news','中国人民银行 · 公告',15,feeds.pboc_news),
         Task('bls_calendar','美国 BLS · 发布日历',120,feeds.bls_calendar),
         Task('xoomar_calendar','XOOMAR · 美国经济日历',120,feeds.xoomar_calendar),
+        Task('bea_calendar','美国 BEA · GDP 与 PCE 发布日历',720,feeds.bea_calendar),
         Task('ecb_news','欧洲央行 · 公告',15,feeds.ecb_news),
         Task('sec_news','美国 SEC · 公告',15,feeds.sec_news),
         Task('boj_news','日本银行 · 公告',15,feeds.boj_news),
@@ -86,10 +87,18 @@ def run_task(task,backfill):
             from .catalog import registry
             definitions=registry(db)
             for row in rows:store.put(db,*row,allowed=definitions)
-            for title,stamp,source,url,kind,topic in events:
+            for item in events:
+                title,stamp,source,url,kind,topic,*metadata=item
+                period_label,previous,forecast,actual,unit=(metadata+[None]*5)[:5]
+                forecast_seen=store.now() if forecast is not None else None
                 p=urlsplit(url); clean=p._replace(fragment='',query='').geturl()
                 identity=store.digest([kind,source,title] if kind=='calendar' else [kind,re.sub(r'[^\w一-龥]','',title.lower())])
-                db.execute('INSERT INTO events(fingerprint,title,stamp,source,url,kind,topic,seen) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(fingerprint) DO UPDATE SET stamp=excluded.stamp,url=excluded.url WHERE excluded.kind=\'calendar\'',(identity,title,stamp,source,clean,kind,topic,store.now()))
+                db.execute('''INSERT INTO events(fingerprint,title,stamp,source,url,kind,topic,seen,period_label,previous,forecast,actual,unit,forecast_seen)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(fingerprint) DO UPDATE SET stamp=excluded.stamp,url=excluded.url,
+                    period_label=COALESCE(excluded.period_label,events.period_label),previous=COALESCE(excluded.previous,events.previous),
+                    forecast=COALESCE(excluded.forecast,events.forecast),forecast_seen=COALESCE(events.forecast_seen,excluded.forecast_seen),
+                    actual=COALESCE(excluded.actual,events.actual),unit=COALESCE(excluded.unit,events.unit)
+                    WHERE excluded.kind='calendar' ''',(identity,title,stamp,source,clean,kind,topic,store.now(),period_label,previous,forecast,actual,unit,forecast_seen))
             db.execute('INSERT OR REPLACE INTO jobs(name,checked,success,error,failures) VALUES(?,?,?,NULL,0)',(task.key,store.now(),store.now()))
         log.info('%s: %s observations, %s events',task.key,len(rows),len(events))
     except (Exception,) as exc:failure(task,exc)
@@ -114,22 +123,34 @@ def translate_events(force=False):
     if not model_enabled('translation'):return
     now=dt.datetime.now(store.UTC);local_today=now.astimezone(CN).date();start=(local_today-dt.timedelta(days=14)).isoformat();end=(local_today+dt.timedelta(days=8)).isoformat()
     with store.session() as db:
-        job=db.execute("SELECT checked FROM jobs WHERE name='event_translation'").fetchone()
-        if not force and job and now-dt.datetime.fromisoformat(job['checked'])<dt.timedelta(minutes=4):return
-        rows=[dict(row) for row in db.execute('SELECT id,title FROM events WHERE title_zh IS NULL AND stamp>=? AND stamp<? ORDER BY CASE WHEN kind=\'official\' THEN 0 ELSE 1 END,stamp DESC,id DESC LIMIT 80',(start,end))]
-    if not rows:return
-    try:
-        titles=translate_event_titles(rows)
-        with store.session() as db:
-            db.execute('BEGIN IMMEDIATE')
-            db.executemany('UPDATE events SET title_zh=? WHERE id=? AND title_zh IS NULL',[(title,ident) for ident,title in titles.items()])
-            db.execute("INSERT INTO jobs(name,checked,success,error,failures) VALUES('event_translation',?,?,NULL,0) ON CONFLICT(name) DO UPDATE SET checked=excluded.checked,success=excluded.success,error=NULL,failures=0",(store.now(),store.now()))
-        log.info('event_translation: %s titles translated',len(titles))
-    except Exception as exc:
-        detail=model_error_detail(exc) if isinstance(exc,requests.RequestException) else f'{type(exc).__name__}: {str(exc)[:150]}'
-        with store.session() as db:
-            db.execute("INSERT INTO jobs(name,checked,error,failures) VALUES('event_translation',?,?,1) ON CONFLICT(name) DO UPDATE SET checked=excluded.checked,error=excluded.error,failures=failures+1",(store.now(),detail))
-        log.warning('event_translation: %s',detail)
+        todo={
+            'zh':[dict(row) for row in db.execute('SELECT id,title FROM events WHERE title_zh IS NULL AND stamp>=? AND stamp<? ORDER BY CASE WHEN kind=\'official\' THEN 0 ELSE 1 END,stamp DESC,id DESC LIMIT 80',(start,end))],
+            'en':[dict(row) for row in db.execute('SELECT id,title FROM events WHERE title_en IS NULL AND stamp>=? AND stamp<? ORDER BY CASE WHEN kind=\'official\' THEN 0 ELSE 1 END,stamp DESC,id DESC LIMIT 80',(start,end))],
+        }
+    for lang,rows in todo.items():
+        if not rows:continue
+        name=f'event_translation_{lang}'
+        try:
+            with store.session() as db:
+                job=db.execute('SELECT checked FROM jobs WHERE name=?',(name,)).fetchone()
+            if not force and job and now-dt.datetime.fromisoformat(job['checked'])<dt.timedelta(minutes=4):continue
+            titles=translate_event_titles(rows,lang)
+            field='title_en' if lang=='en' else 'title_zh'
+            with store.session() as db:
+                db.execute('BEGIN IMMEDIATE')
+                db.executemany(f'UPDATE events SET {field}=? WHERE id=? AND {field} IS NULL',[(title,ident) for ident,title in titles.items()])
+                db.execute('INSERT INTO jobs(name,checked,success,error,failures) VALUES(?,?,?,NULL,0) ON CONFLICT(name) DO UPDATE SET checked=excluded.checked,success=excluded.success,error=NULL,failures=0',(name,store.now(),store.now()))
+            log.info('%s: %s titles translated',name,len(titles))
+        except Exception as exc:
+            detail=model_error_detail(exc) if isinstance(exc,requests.RequestException) else f'{type(exc).__name__}: {str(exc)[:150]}'
+            with store.session() as db:
+                db.execute('INSERT INTO jobs(name,checked,error,failures) VALUES(?,?,?,1) ON CONFLICT(name) DO UPDATE SET checked=excluded.checked,error=excluded.error,failures=failures+1',(name,store.now(),detail))
+            log.warning('%s: %s',name,detail)
+
+
+def translate_content():
+    # Kept as a compatibility entry point; full reports are generated in-language, never translated.
+    return
 
 
 def main():
@@ -138,9 +159,10 @@ def main():
     if a.mode=='collect':
         collect(a.force,a.only,a.backfill)
         translate_events(a.force)
+        translate_content()
     else:
-        from .engine import analyse
-        analyse(a.force)
+        from .engine import analyse_both
+        analyse_both(a.force)
 
 if __name__=='__main__':main()
 

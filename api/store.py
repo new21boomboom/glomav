@@ -36,23 +36,47 @@ def init():
         CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, fingerprint TEXT UNIQUE, title TEXT, stamp TEXT, source TEXT, url TEXT, kind TEXT, topic TEXT, seen TEXT);
         CREATE TABLE IF NOT EXISTS jobs(name TEXT PRIMARY KEY, checked TEXT, success TEXT, error TEXT, failures INTEGER DEFAULT 0);
         CREATE TABLE IF NOT EXISTS config(key TEXT PRIMARY KEY,value TEXT);
-        CREATE TABLE IF NOT EXISTS reports(id INTEGER PRIMARY KEY, stamp TEXT, mode TEXT, signature TEXT, snapshot TEXT, narrative TEXT);
-        CREATE TABLE IF NOT EXISTS checks(id INTEGER PRIMARY KEY, stamp TEXT, status TEXT, report INTEGER, detail TEXT);
+        CREATE TABLE IF NOT EXISTS reports(id INTEGER PRIMARY KEY, stamp TEXT, mode TEXT, signature TEXT, snapshot TEXT, narrative TEXT, lang TEXT NOT NULL DEFAULT 'zh');
+        CREATE TABLE IF NOT EXISTS report_translations(report INTEGER PRIMARY KEY, narrative_en TEXT NOT NULL, forecast_en TEXT NOT NULL DEFAULT '[]', FOREIGN KEY(report) REFERENCES reports(id) ON DELETE CASCADE);
+        CREATE TABLE IF NOT EXISTS checks(id INTEGER PRIMARY KEY, stamp TEXT, status TEXT, report INTEGER, detail TEXT, lang TEXT NOT NULL DEFAULT 'zh');
         CREATE TABLE IF NOT EXISTS outcomes(report INTEGER, sector TEXT, horizon TEXT, realised REAL, hit INTEGER, endperiod TEXT, PRIMARY KEY(report,sector,horizon));
         CREATE TABLE IF NOT EXISTS research_pages(event INTEGER PRIMARY KEY, checked TEXT NOT NULL, excerpt TEXT NOT NULL, FOREIGN KEY(event) REFERENCES events(id));
         CREATE TABLE IF NOT EXISTS ai_forecasts(report INTEGER NOT NULL, sector TEXT NOT NULL, title TEXT NOT NULL, horizon TEXT NOT NULL,
           series TEXT NOT NULL, period TEXT NOT NULL, start REAL NOT NULL, basis TEXT NOT NULL, baseline INTEGER NOT NULL,
           p TEXT NOT NULL, invalidation TEXT NOT NULL, realised INTEGER, endperiod TEXT, end_value REAL, brier REAL,
-          PRIMARY KEY(sector,horizon,series,period), FOREIGN KEY(report) REFERENCES reports(id));
+          lang TEXT NOT NULL DEFAULT 'zh', PRIMARY KEY(lang,sector,horizon,series,period), FOREIGN KEY(report) REFERENCES reports(id));
         CREATE INDEX IF NOT EXISTS ai_forecast_report ON ai_forecasts(report);
         CREATE INDEX IF NOT EXISTS ai_forecast_pending ON ai_forecasts(series,period) WHERE realised IS NULL;
         ''')
         event_columns={row['name'] for row in db.execute('PRAGMA table_info(events)')}
+        if 'title_en' not in event_columns:
+            db.execute('ALTER TABLE events ADD COLUMN title_en TEXT')
+        translation_columns={row['name'] for row in db.execute('PRAGMA table_info(report_translations)')}
+        if 'forecast_en' not in translation_columns:
+            db.execute("ALTER TABLE report_translations ADD COLUMN forecast_en TEXT NOT NULL DEFAULT '[]'")
         if 'title_zh' not in event_columns:
             db.execute('ALTER TABLE events ADD COLUMN title_zh TEXT')
+        for name in ('period_label','previous','forecast','actual','unit','forecast_seen'):
+            if name not in event_columns:
+                db.execute(f'ALTER TABLE events ADD COLUMN {name} TEXT')
         check_columns={row['name'] for row in db.execute('PRAGMA table_info(checks)')}
         if 'detail' not in check_columns:
             db.execute('ALTER TABLE checks ADD COLUMN detail TEXT')
+        report_columns={row['name'] for row in db.execute('PRAGMA table_info(reports)')}
+        if 'lang' not in report_columns: db.execute("ALTER TABLE reports ADD COLUMN lang TEXT NOT NULL DEFAULT 'zh'")
+        if 'lang' not in check_columns: db.execute("ALTER TABLE checks ADD COLUMN lang TEXT NOT NULL DEFAULT 'zh'")
+        forecast_columns={row['name'] for row in db.execute('PRAGMA table_info(ai_forecasts)')}
+        if 'lang' not in forecast_columns:
+            db.execute('ALTER TABLE ai_forecasts RENAME TO ai_forecasts_legacy')
+            db.execute('''CREATE TABLE ai_forecasts(report INTEGER NOT NULL, sector TEXT NOT NULL, title TEXT NOT NULL, horizon TEXT NOT NULL,
+              series TEXT NOT NULL, period TEXT NOT NULL, start REAL NOT NULL, basis TEXT NOT NULL, baseline INTEGER NOT NULL,
+              p TEXT NOT NULL, invalidation TEXT NOT NULL, realised INTEGER, endperiod TEXT, end_value REAL, brier REAL,
+              lang TEXT NOT NULL DEFAULT 'zh', PRIMARY KEY(lang,sector,horizon,series,period), FOREIGN KEY(report) REFERENCES reports(id))''')
+            db.execute('''INSERT INTO ai_forecasts(report,sector,title,horizon,series,period,start,basis,baseline,p,invalidation,realised,endperiod,end_value,brier,lang)
+              SELECT report,sector,title,horizon,series,period,start,basis,baseline,p,invalidation,realised,endperiod,end_value,brier,'zh' FROM ai_forecasts_legacy''')
+            db.execute('DROP TABLE ai_forecasts_legacy')
+        db.execute('CREATE INDEX IF NOT EXISTS ai_forecast_report ON ai_forecasts(report)')
+        db.execute('CREATE INDEX IF NOT EXISTS ai_forecast_pending ON ai_forecasts(series,period) WHERE realised IS NULL')
 
 def put(db,series,period,value,url,amount=None,published=None,*,allowed=None):
     value=float(value)

@@ -4,6 +4,13 @@ from api.engine import RULE_VERSION, calculate, effective_signature, threshold
 
 
 class RuleTests(unittest.TestCase):
+    def test_language_analysis_failures_are_isolated(self):
+        from unittest.mock import patch
+        from api import engine
+        with patch('api.engine.analyse',side_effect=[RuntimeError('zh failed'),None]) as run:
+            engine.analyse_both(force=True)
+        self.assertEqual([call.args for call in run.call_args_list],[(True,'zh'),(True,'en')])
+
     def values(self, sequence):
         return [{'value': value, 'amount': 2_000_000_000 if value > 0 else None} for value in sequence]
 
@@ -30,6 +37,35 @@ class RuleTests(unittest.TestCase):
         self.assertIn('12月16日会议市场隐含加息概率96.9%（较11月26日下降0.5个百分点）',result)
         self.assertIn('降息概率1.4%（较11月26日上升0.2个百分点）',result)
         self.assertTrue(result.endswith(summary))
+
+    def test_china_real_rate_proxy_uses_cpi_release_dates_and_labels_estimate(self):
+        from api.engine import china_real_rate_proxy, policy_market_summary
+        yields=[
+            {'period':'2026-09-10','value':1.8},
+            {'period':'2026-10-10','value':1.7},
+            {'period':'2026-11-10','value':1.6},
+        ]
+        inflation=[
+            {'period':'2026-08','published':'2026-09-10','value':0.8},
+            {'period':'2026-09','published':'2026-10-10','value':1.0},
+            {'period':'2026-10','published':'2026-11-10','value':1.2},
+        ]
+        estimate=china_real_rate_proxy(yields,inflation)
+        self.assertEqual(estimate['value'],0.4)
+        self.assertEqual(estimate['at_cpi_release'],0.4)
+        self.assertEqual(estimate['previous_release_proxy'],0.7)
+        self.assertEqual(estimate['change_since_previous_release'],-0.3)
+        snap={'sectors':[{'id':'cn_rates','real_rate_assessment':estimate,'evidence':{} }]}
+        result=policy_market_summary(snap,'市场方向分化。')
+        self.assertIn('滞后事后实际利率估算为0.40%',result)
+        self.assertIn('不等同于市场通胀预期或前瞻实际利率',result)
+
+    def test_china_real_rate_proxy_requires_release_timestamps(self):
+        from api.engine import china_real_rate_proxy
+        self.assertIsNone(china_real_rate_proxy(
+            [{'period':'2026-11-10','value':1.6}],
+            [{'period':'2026-10','value':1.2}],
+        ))
 
     def test_summary_direction_marks_follow_the_main_conclusion(self):
         from api.engine import summary_directions
@@ -221,7 +257,7 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(rows, [])
         self.assertEqual(len(items), 2)
         self.assertEqual(items[0][2], 'Example News')
-        self.assertEqual(items[0][4:], ('media', '美国与全球市场'))
+        self.assertEqual(items[0][4:6], ('media', '美国与全球市场'))
 
     def test_sec_and_boj_feeds_collect_relevant_official_announcements(self):
         from unittest.mock import patch
@@ -235,8 +271,21 @@ class RuleTests(unittest.TestCase):
         with patch.object(feeds, 'get', return_value=Response()):
             _, sec_items = feeds.sec_news()
             _, boj_items = feeds.boj_news()
-        self.assertEqual(sec_items[0][2:], ('美国证券交易委员会','https://official.example/update','official','美国市场监管'))
-        self.assertEqual(boj_items[0][2:], ('日本银行','https://official.example/update','official','日本政策与经济'))
+        self.assertEqual(sec_items[0][2:6], ('美国证券交易委员会','https://official.example/update','official','美国市场监管'))
+        self.assertEqual(boj_items[0][2:6], ('日本银行','https://official.example/update','official','日本政策与经济'))
+
+    def test_calendar_merge_deduplicates_same_release_across_sources_not_gdp_stages(self):
+        from api.engine import merge_calendar_events
+        items=[
+            {'kind':'calendar','title':'Consumer Price Index','period_label':'October 2026','stamp':'2026-11-12T13:30:00+00:00','source':'BLS','url':'https://bls.gov/a'},
+            {'kind':'calendar','title':'CPI · October 2026','period_label':'October 2026','stamp':'2026-11-12T13:30:00+00:00','source':'XOOMAR · BLS','url':'https://xoomar.com/a'},
+            {'kind':'calendar','title':'Advance Estimate Gross Domestic Product','period_label':'Q3 2026','stamp':'2026-10-30T12:30:00+00:00','source':'BEA','url':'https://bea.gov/a'},
+            {'kind':'calendar','title':'Second Estimate Gross Domestic Product','period_label':'Q3 2026','stamp':'2026-11-25T13:30:00+00:00','source':'BEA','url':'https://bea.gov/b'},
+        ]
+        merged=merge_calendar_events(items)
+        self.assertEqual(len(merged),3)
+        cpi=next(item for item in merged if 'Consumer' in item['title'])
+        self.assertEqual(set(cpi['sources']),{'BLS','XOOMAR · BLS'})
 
     def test_ai_must_return_complete_output_with_known_evidence_references(self):
         import json
@@ -271,13 +320,43 @@ class RuleTests(unittest.TestCase):
             answer['market_summary'] = '市场仍待确认。'
         answer['sectors'][0]['refs'] = [999]
         with patch.dict(os.environ, config), patch('api.engine.requests.post', return_value=result):
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, r'model references invalid for us:.*999.*23'):
                 model_call(snapshot)
         answer['sectors'][0]['refs'] = [23]
         answer['market_summary'] = ''
         with patch.dict(os.environ, config), patch('api.engine.requests.post', return_value=result):
             with self.assertRaises(ValueError):
                 model_call(snapshot)
+
+    def test_ai_retries_once_with_allowed_reference_ids(self):
+        import json
+        import os
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from api.engine import model_call
+
+        snapshot = {'version': RULE_VERSION, 'events': [], 'sectors': [{
+            'id': 'us', 'name': 'US stocks', 'focus': 'Watch employment.',
+            'frames': {'short': {'direction': 'range'}, 'swing': {'direction': 'range'}},
+            'evidence': {'jobs': {'id': 23, 'name': 'Jobs', 'source': 'BLS', 'value': 90}},
+        }]}
+        invalid = {'market_summary': 'Waiting for jobs data.', 'sectors': [{
+            'id': 'us', 'thesis': 'Jobs softened.', 'counter': 'One month is insufficient.',
+            'action': 'Wait for more data.', 'refs': [999],
+        }]}
+        valid = dict(invalid)
+        valid['sectors'] = [dict(invalid['sectors'][0], refs=[23])]
+        def response(payload):
+            return SimpleNamespace(ok=True, is_redirect=False, raise_for_status=lambda: None,
+                json=lambda: {'choices': [{'message': {'content': json.dumps(payload)}}]})
+        config = {'FINBOARD_AI_BASE_URL': 'https://model.example/v1', 'FINBOARD_AI_MODEL': 'test-model', 'FINBOARD_AI_API_KEY': 'private-test-key'}
+        with patch.dict(os.environ, config), patch('api.engine.requests.post', side_effect=[response(invalid), response(valid)]) as request:
+            output = model_call(snapshot)
+        self.assertEqual(output['us']['refs'], [23])
+        self.assertEqual(request.call_count, 2)
+        retry_prompt = request.call_args_list[1].kwargs['json']['messages'][0]['content']
+        self.assertIn('available=[23]', retry_prompt)
+        self.assertIn('JSON 整数数组', retry_prompt)
 
     def test_nbs_calendar_keeps_monthly_releases_distinct_and_uses_official_times(self):
         import datetime as dt

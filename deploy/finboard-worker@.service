@@ -11,7 +11,7 @@ WorkingDirectory=/opt/finboard
 EnvironmentFile=/etc/finboard/finboard.env
 Environment=PYTHONDONTWRITEBYTECODE=1
 ExecStart=/opt/finboard/venv/bin/python -m api.worker %i
-TimeoutStartSec=240
+TimeoutStartSec=1200
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true

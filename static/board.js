@@ -1,19 +1,22 @@
-import {heatmaps, initHeatmaps} from './heatmaps.js?v=3';
+import {heatmaps, initHeatmaps} from './heatmaps.js?v=4';
+import {lang, isEnglish, setLanguage, localizeHtml, localizeLabel} from './i18n.js?v=9';
 
 const el = (id) => document.getElementById(id);
 const main = el('main');
+const navigationMarkup=document.querySelector('nav').innerHTML;
+const footerMarkup=document.querySelector('footer').innerHTML;
 const pages = ['overview', 'market', 'heatmaps', 'events', 'reports', 'history'];
-const timeFormat = new Intl.DateTimeFormat('zh-CN', {timeZone:'Asia/Shanghai', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hourCycle:'h23'});
-const numbers = new Intl.NumberFormat('zh-CN', {maximumFractionDigits:4});
+let timeFormat = new Intl.DateTimeFormat(lang==='en'?'en-US':'zh-CN', {month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hourCycle:'h23'});
+let numbers = new Intl.NumberFormat(lang==='en'?'en-US':'zh-CN', {maximumFractionDigits:4});
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'})[c]);
-const formatTime = (s) => s ? esc(s.includes('T') ? timeFormat.format(new Date(s)) : s) : '待更新';
+const formatTime = (s) => s ? esc(s.includes('T') ? timeFormat.format(new Date(s)) : s) : (isEnglish()?'Pending update':'待更新');
 const fmt = (v) => v == null ? '—' : numbers.format(v);
 const signed = (v, n=2) => v==null ? '—' : `${v>0?'+':''}${v.toFixed(n)}`;
 const chip = (name, style='') => `<span class="chip ${style}">${esc(name)}</span>`;
 const accent = ({side, direction}) => side==null ? 'muted' : direction==='人民币走强' ? 'up' : direction==='人民币走弱' ? 'down' : side>0 ? 'up' : side<0 ? 'down' : 'flat';
 const safeUrl = (s) => { try { const u=new URL(s); return ['http:','https:'].includes(u.protocol) ? esc(u.href) : '#'; } catch { return '#'; } };
 const heading = (eyebrow, title, text) => `<div class="hero"><span class="eyebrow">${eyebrow}</span><h1>${title}</h1><p>${text}</p></div>`;
-const link = (s, title, arrow=true) => `<a class="source" href="${safeUrl(s)}" target="_blank" rel="noopener noreferrer">${esc(title)}${arrow?' ↗':''}</a>`;
+const link = (s, title, arrow=true) => `<a class="source" href="${safeUrl(s)}" target="_blank" rel="noopener noreferrer">${esc(localizeLabel(title))}${arrow?' ↗':''}</a>`;
 const glossary = () => {
   const terms=[
     ['VIX','芝加哥期权交易所波动率指数。'],
@@ -44,20 +47,23 @@ const glossary = () => {
   ];
   return `<section class="glossary"><h3>英文缩写词解释</h3><dl>${terms.map(([term,meaning])=>`<div><dt>${term}</dt><dd>${meaning}</dd></div>`).join('')}</dl></section>`;
 };
-let current = null, generation=0, cache=null, historyBefore=null, historyDate="";
+let current = null, generation=0, reportRequest=0, cache=null, historyBefore=null, historyDate="";
 let stopHeatmaps;
 let eventSource=[],eventFilter='all',eventSearch='',eventShown=20;
 
 async function api(path, options) {
-  const r = await fetch(`./api/${path}`, options);
+  const url=new URL(`./api/${path}`,location.href);if(!url.searchParams.has('lang'))url.searchParams.set('lang',lang);if(!url.searchParams.has('tz'))url.searchParams.set('tz',Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC');
+  const r = await fetch(url, options);
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return r.json();
 }
 
-function delta(points, unit){
+function delta(points, unit, key=''){
   if(points.length<2) return {text:'—',side:0};
   const a=points.at(-1).value,b=points.at(-2).value;
-  return {text:unit==='%' ? `${signed((a-b)*100,1)} bp` : b===0 ? '—' : `${signed((a/b-1)*100)}%`, side:Math.sign(a-b)};
+  if(['fed_hike_prob','fed_cut_prob'].includes(key))return {text:`${signed(a-b,1)} 个百分点`,side:Math.sign(a-b)};
+  if(['us2','us10','real10','cn10','hy_oas'].includes(key))return {text:`${signed((a-b)*100,1)} bp`,side:Math.sign(a-b)};
+  return {text:b===0?'—':`${signed((a/b-1)*100)}%`,side:Math.sign(a-b)};
 }
 function spark(points){
   if(points.length<2) return '';
@@ -67,8 +73,9 @@ function spark(points){
   return `<svg viewBox="0 0 160 36" class="spark ${direction}" aria-hidden="true"><polyline points="${path}" fill="none" vector-effect="non-scaling-stroke" /></svg>`;
 }
 function ticker(item){
-  const p=item.points.at(-1), d=delta(item.points,item.unit);
-  return `<article class="ticker"><div class="ticker-label">${esc(item.name)}</div><div class="ticker-val mono">${fmt(p?.value)}</div><div class="ticker-meta"><b class="${d.side>0?'pos':d.side<0?'neg':''}">${d.text}</b><span>${esc(item.freq)} · ${formatTime(p?.period)}</span></div>${spark(item.points)}</article>`;
+  const p=item.points.at(-1), d=delta(item.points,item.unit,item.key);
+  const name=localizeLabel(item.key==='vix'?'VIX恐慌指数':item.name);
+  return `<article class="ticker"><div class="ticker-label">${esc(name)}</div><div class="ticker-val mono">${fmt(p?.value)}</div><div class="ticker-meta"><b class="${d.side>0?'pos':d.side<0?'neg':''}">${d.text}</b><span>${esc(item.freq)} · ${formatTime(p?.period)}</span></div>${spark(item.points)}</article>`;
 }
 function condition(frame, unit, next, showGuidance=true){
   if(frame.side==null) return `<p>${esc(frame.reason)}</p>`;
@@ -76,7 +83,15 @@ function condition(frame, unit, next, showGuidance=true){
   return `<div class="condition"><div><span>上穿边界</span><b class="mono">${fmt(frame.upper)} <small>${esc(unit)}</small></b><em>${frame.up}/2 已确认</em></div><div><span>下穿边界</span><b class="mono">${fmt(frame.lower)} <small>${esc(unit)}</small></b><em>${frame.down}/2 已确认</em></div></div>${note?`<p class="quiet">${note}</p>`:''}`;
 }
 function score(s){ const f=s.frames.short; return ((f.side!==1&&f.up===1)||(f.side!==-1&&f.down===1)) ? 2 : 0; }
-function sectorCard(s, narrative, old, historical=false){
+function forecastPanel(rows,point){
+  if(!rows.length)return '';
+  return `<section class="forecast-panel"><h4>AI 概率预测</h4>${rows.map(r=>{
+    const stale=point&&(point.series!==r.series||point.period!==r.period);
+    const labels=r.basis==='inverse'?['人民币走弱','震荡','人民币走强']:r.basis==='yield'?['收益率下行','震荡','收益率上行']:r.basis==='real_yield'?['实际利率下行','实际利率震荡','实际利率上行']:['下跌','震荡','上涨'];
+    return `<div class="forecast-row"><b>${r.horizon==='short'?'短线 · 后续 3 期':'波段 · 后续 20 期'}</b>${stale?chip(`对应 ${formatTime(r.period)} 行情`,'muted'):''}<p>${labels.map((label,i)=>`${label} ${r.p[i]}%`).join(' · ')}</p><small>失效条件：${esc(r.invalidation)} · ${r.realised==null?'待验证':`已验证至 ${formatTime(r.endperiod)}`}</small></div>`;
+  }).join('')}</section>`;
+}
+function sectorCard(s, narrative, old, historical=false, forecasts=[]){
   const f=s.frames.short, w=s.frames.swing;
   const changed=!!old && (old.frames.short.side!==f.side || old.frames.swing.side!==w.side);
   const rows=Object.values(s.evidence);
@@ -88,13 +103,22 @@ function sectorCard(s, narrative, old, historical=false){
       <span class="sector-direction"><small>2–6 周</small>${chip(w.direction,accent(w))}</span>
       <span class="sector-state">${esc(status)} <b aria-hidden="true">⌄</b></span>
     </summary><div class="sector-body">
-    <div class="research"><div><h4>核心论点</h4><p>${esc(narrative?.thesis || '当前规则方向见上方。')}</p></div><div><h4>反证与观察</h4><p>${esc(narrative?.counter || s.focus)}</p></div><div><h4>条件式行动</h4><p>${esc(narrative?.action || '等待下一次研判。')}</p></div></div>
+    ${forecastPanel(forecasts.filter(x=>x.sector===s.id),s.point)}<div class="research"><div><h4>核心论点</h4><p>${esc(narrative?.thesis || '当前规则方向见上方。')}</p></div><div><h4>反证与观察</h4><p>${esc(narrative?.counter || s.focus)}</p></div><div><h4>条件式行动</h4><p>${esc(narrative?.action || '等待下一次研判。')}</p></div></div>
     <div class="triggers"><div><h4>短线触发条件 · ${f.window} 期</h4>${condition(f,s.unit,historical?null:s.next,false)}</div><div><h4>波段触发条件 · ${w.window} 期</h4>${condition(w,s.unit,historical?null:s.next,false)}</div></div>
     <div class="evidence"><h4>数据证据</h4>${(refs.length?refs:rows.slice(0,5)).map(p=>`<span>${link(p.url,p.name)} <b>${fmt(p.value)} ${esc(p.unit)}</b> <small>${formatTime(p.period)} · ${esc(p.source)}</small></span>`).join('')||'<span class="quiet">等候可用数据。</span>'}</div>
     </div></details>`;
 }
 function eventRows(items){
-  return items.map(e=>`<article class="event-row"><div>${chip(e.kind==='media'?'媒体线索':e.kind==='calendar'?'预定发布':'官方公告',e.kind==='official'?'up':'muted')}<small>${formatTime(e.stamp)}</small></div><div><strong>${link(e.url,e.title_zh||'AI 翻译处理中',false)}</strong><small>${esc(e.source)} · ${esc(e.topic)}</small></div></article>`).join('') || '<p class="empty">当前没有已采集的项目。</p>';
+  return items.map(e=>`<article class="event-row"><div>${chip(e.kind==='media'?'媒体线索':e.kind==='calendar'?'预定发布':'官方公告',e.kind==='official'?'up':'muted')}<small>${formatTime(e.stamp)}</small></div><div><strong>${link(e.url,isEnglish()?(e.title_en||e.title):(e.title_zh||'AI 翻译处理中'),false)}</strong><small>${esc(e.source)} · ${esc(e.topic)}</small></div></article>`).join('') || '<p class="empty">当前没有已采集的项目。</p>';
+}
+function calendarRow(e){
+  const expectedKnown=!!e.forecast&&!!e.forecast_seen&&!!e.stamp&&new Date(e.forecast_seen)<=new Date(e.stamp);
+  const values=[['前值',e.previous],...(expectedKnown?[['预期',e.forecast]]:[]),['公布',e.actual]].filter(([,value])=>value!=null&&value!=='');
+  const forecastValue=Number(e.forecast),actualValue=Number(e.actual);
+  if(expectedKnown&&e.actual!=null&&Number.isFinite(forecastValue)&&Number.isFinite(actualValue))values.push(['预期差',`${actualValue-forecastValue>0?'+':''}${(actualValue-forecastValue).toLocaleString('zh-CN',{maximumFractionDigits:4})}`]);
+  const sources=(e.source_urls||[]).map(s=>link(s.url,s.name,false)).join(' · ')||esc((e.sources||[e.source]).join(' · '));
+  const title=isEnglish()?(e.title_en||e.title_zh||e.title):(e.title_zh||e.title);
+  return `<article class="home-calendar-row"><time>${formatTime(e.stamp)}</time><div><b>${esc(title)}</b><small>${sources} · ${esc(e.topic)}</small>${values.length?`<div class="calendar-values">${values.map(([label,value])=>`<span>${localizeLabel(label)} <strong>${esc(value)}${e.unit?` ${esc(e.unit)}`:''}</strong></span>`).join('')}</div>`:''}</div></article>`;
 }
 function overview(d){
   const latest=d.latest, prev=d.previous;
@@ -105,28 +129,30 @@ function overview(d){
   const sameFrame=(a,b)=>!!a&&!!b&&a.primary===b.primary&&a.frames.short.side===b.frames.short.side&&a.frames.swing.side===b.frames.swing.side;
   const rank=(r)=> (r.prior&&!sameFrame(r.prior,r.s)?10:0)+score(r.s);
   records.sort((a,b)=>rank(b)-rank(a));
-  const notes=[];
-  for(const {s,prior} of records){
-    if(prior&&!sameFrame(prior,s)) notes.push([s.name,`短线 ${prior.frames.short.direction} → ${s.frames.short.direction}，波段 ${prior.frames.swing.direction} → ${s.frames.swing.direction}`]);
-    else if(score(s)) notes.push([s.name,`短线${s.frames.short.up?'上穿':'下穿'}已满足 1/2 次确认`]);
-    if(notes.length===3) break;
-  }
-  for(const e of d.events.filter(e=>e.kind==='official').slice(0,3-notes.length)) notes.push([e.source,e.title_zh||'AI 翻译处理中',e.url]);
+  const changes=d.changes||[];
+  const notes=changes.map(item=>[item.name,`${signed(item.change_pct,2)}% · ${item.multiple} 倍常态波动 · ${formatTime(item.previous_period)} 至 ${formatTime(item.period)}`,item.url]);
+  const crossLabels={sp500:'标普 500',vix:'VIX恐慌指数',hy_oas:'高收益债利差',real10:'美国 10 年期实际利率',dollar:'广义美元指数'};
+  const crossMarket=Object.values(d.cross_market||{}).map(item=>{
+    const p=item.points.at(-1),change=delta(item.points,item.unit,item.key);
+    const state=!p?'未取得':!item.fresh?'数据滞后':item.freq.includes('分钟')?'盘中':'最近收盘';
+    return `<div class="cross-item"><b>${esc(crossLabels[item.key]||item.name)}</b><strong class="${change.side>0?'pos':change.side<0?'neg':''}">${change.text}</strong><small>${state} · ${formatTime(p?.period)}</small></div>`;
+  }).join('');
   const calendar=(d.calendar||[]).slice(0,6);
-  const calendarPanel=`<div class="aside-panel home-calendar"><div class="section-head"><h2>经济日历</h2><a class="source" href="#events">查看全部</a></div>${calendar.length?calendar.map(e=>`<article class="home-calendar-row"><time>${formatTime(e.stamp)}</time><div><b>${esc(e.title_zh||e.title)}</b><small>${esc(e.source)} · ${esc(e.topic)}</small></div></article>`).join(''):'<p class="empty">未来七天暂无已采集日程。</p>'}<small class="calendar-attribution"><a href="https://xoomar.com/markets/calendar" target="_blank" rel="noopener">Data: XOOMAR</a> · Release dates and figures: Bureau of Labor Statistics, Bureau of Economic Analysis, Census Bureau, Federal Reserve Board, FRED (Federal Reserve Bank of St. Louis) and U.S. Treasury.</small></div>`;
-  el('time').textContent=`${formatTime(d.server_time)} 北京时间`;
+  const calendarPanel=`<div class="aside-panel home-calendar"><div class="section-head"><h2>经济日历</h2><a class="source" href="#events">查看全部</a></div>${calendar.length?calendar.map(calendarRow).join(''):'<p class="empty">未来七天暂无已采集日程。</p>'}<small class="calendar-attribution"><a href="https://xoomar.com/markets/calendar" target="_blank" rel="noopener">Data: XOOMAR</a> · BEA、BLS 及各央行官方日程。</small></div>`;
+  el('time').textContent=`${formatTime(d.server_time)} ${isEnglish()?'Local time':'当地时间'}`;
   const check=d.check, status = check?.status==='ai_error' ? latest?.mode==='ai' ? 'AI 调用失败 · 延用上次有效研判' : 'AI 调用失败 · 当前显示规则研判' : !d.settings.ai ? '规则研判 · AI 待接入' : latest?.mode==='ai' ? 'AI 研判' : 'AI 等待首轮';
   return `${heading('市场情报','全球市场总览','短线与波段方向，关注宏观驱动和风险边界。')}
-  <div class="tickers">${d.tickers.map(ticker).join('')}</div>
+  <div class="tickers">${d.tickers.map(ticker).join('')}</div>${crossMarket?`<section class="cross-market"><div class="section-head"><h2>跨市场对照</h2><span class="quiet">各市场独立显示观测时点</span></div><div class="cross-grid">${crossMarket}</div></section>`:''}
   <div class="over-grid"><section><div class="section-head"><div><h2>方向与反转</h2><p>方向、证据与市场结构。</p></div>${chip(status,d.settings.ai&&latest?.mode==='ai'?'up':'flat')}</div>
-  <div class="sector-list">${records.map(({s,revised,prior})=>sectorCard(s,sameFrame(s,revised)&&s.point?.id===revised?.point?.id?latest?.narrative[s.id]:null,prior)).join('')}</div></section>
+  <div class="sector-list">${records.map(({s,revised,prior})=>sectorCard(s,sameFrame(s,revised)&&s.point?.id===revised?.point?.id?latest?.narrative[s.id]:null,prior,false,d.last_ai?.ai_forecasts||[])).join('')}</div></section>
   <aside><div class="aside-panel"><h2>重点变化</h2>${notes.map(([title,body,url])=>`<div class="note"><b>${esc(title)}</b><p>${url?link(url,body):esc(body)}</p></div>`).join('')||'<p class="empty">等待首轮采集。</p>'}</div>
   <div class="aside-panel"><h2>研判状态</h2><dl><dt>最近检查</dt><dd>${formatTime(check?.stamp)}</dd><dt>最近发布</dt><dd>${formatTime(latest?.stamp)}</dd><dt>规则版本</dt><dd class="mono">${esc(d.snapshot.version)}</dd>${d.last_ai&&latest?.mode!=='ai'?`<dt>上次 AI 研判</dt><dd>${formatTime(d.last_ai.stamp)}</dd>`:''}</dl>${check?.status==='unchanged'?'<p class="quiet">证据未变，维持上轮研判。</p>':''}<a class="source" href="#reports">查看历史研判 ↗</a></div>${calendarPanel}</aside></div>`;
 }
 function marketCard(s){
-  const p = s.points.at(-1);const d=delta(s.points,s.unit);
+  const p = s.points.at(-1);const d=delta(s.points,s.unit,s.key);
   const trendClass=d.side>0?'up':d.side<0?'down':'flat';
-  return `<details class="market-card"><summary><span><b>${esc(s.name)}</b><small>${esc(s.source)} · ${esc(s.freq)}</small></span>${chip(p?(s.fresh?s.clock.state:'数据滞后'):'未取得',p&&s.fresh?trendClass:'muted')}<strong class="mono">${fmt(p?.value)}<small>${esc(s.unit)}</small></strong>${spark(s.points)}<small>${d.text} · ${formatTime(p?.period)}</small></summary><div class="market-more">${p?`<p>${link(p.url,'原始来源')} · 数据期 ${formatTime(p.period)} · 采集 ${formatTime(p.seen)}${p.published?` · 发布 ${formatTime(p.published)}`:''}</p><table><thead><tr><th>数据期</th><th>值</th></tr></thead><tbody>${s.points.slice(-12).reverse().map(x=>`<tr><td>${formatTime(x.period)}</td><td class="mono">${fmt(x.value)}</td></tr>`).join('')}</tbody></table>`:'等待首条有效记录。'}</div></details>`;
+  const state=!p?'未取得':!s.fresh?'数据滞后':s.clock?.state==='休市'?'最近收盘':s.freq.includes('分钟')&&s.clock?.state==='交易中'?'盘中':'已更新';
+  return `<details class="market-card"><summary><span><b>${esc(s.name)}</b><small>${esc(s.source)} · ${esc(s.freq)}</small></span>${chip(p?(s.fresh?s.clock.state:'数据滞后'):'未取得',p&&s.fresh?trendClass:'muted')}<strong class="mono">${fmt(p?.value)}<small>${esc(s.unit)}</small></strong>${spark(s.points)}<small><b class="${d.side>0?'pos':d.side<0?'neg':''}">${d.text}</b> · ${formatTime(p?.period)}</small><small class="market-observation">${state} · 观测 ${formatTime(p?.period)} · 采集 ${formatTime(p?.seen)}</small></summary><div class="market-more">${p?`<p>${link(p.url,'原始来源')} · 数据期 ${formatTime(p.period)} · 采集 ${formatTime(p.seen)}${p.published?` · 发布 ${formatTime(p.published)}`:''}</p><table><thead><tr><th>数据期</th><th>值</th></tr></thead><tbody>${s.points.slice(-12).reverse().map(x=>`<tr><td>${formatTime(x.period)}</td><td class="mono">${fmt(x.value)}</td></tr>`).join('')}</tbody></table>`:'等待首条有效记录。'}</div></details>`;
 }
 function market(d){
   const groupOrder=['美国股市','中国股市','全球股市','利率','贵金属','外汇','能源','加密货币','宏观'];
@@ -161,32 +187,46 @@ function directionalSummary(text, marks=[], extraClass=''){
 }
 function newsSummaryPanel(d){
   const ready=!!d?.summary;
-  const message=ready?d.summary:d?.status==='no_news'?'截至当前，尚无当天已采集的新闻消息。':'当天重点新闻总结将在下一轮 AI 研判后生成。';
-  return `<section class="panel news-summary" data-news-summary><div class="section-head"><div><h2>AI 今日重点新闻总结</h2><p>${esc(d?.date||'')} · 北京时间${d?.stamp?` · 更新于 ${formatTime(d.stamp)}`:''}${ready?` · 纳入 ${d.considered_count||0} 条消息`:''}</p></div>${chip(ready?'AI':'待更新','muted')}</div>${directionalSummary(message,d?.summary_directions,'news-summary-text')}${d?.pending_count&&ready?'<p class="quiet">已采集到新消息，将在下一轮研判中更新总结。</p>':''}${d?.events?.length?`<details class="news-references"><summary>引用的重点消息（${d.events.length}）</summary>${eventRows(d.events)}</details>`:''}<p class="quiet news-summary-note">依据已采集的新闻标题整理，官方公告与媒体线索分别标注。</p></section>`;
+  const message=ready?d.summary:d?.status==='no_news'?'截至当前，过去24小时内尚无已采集的新闻消息。':'过去24小时重点新闻总结将在下一轮 AI 研判后生成。';
+  return `<section class="panel news-summary" data-news-summary><div class="section-head"><div><h2>AI 过去24小时重点新闻总结</h2><p>${d?.stamp?`总结更新于 ${formatTime(d.stamp)}`:''}${ready?` · 纳入 ${d.considered_count||0} 条消息`:''}</p></div>${chip(ready?'AI':'待更新','muted')}</div>${directionalSummary(message,d?.summary_directions,'news-summary-text')}${d?.pending_count&&ready?'<p class="quiet">已采集到新消息，将在下一轮研判中更新总结。</p>':''}${d?.events?.length?`<details class="news-references"><summary>引用的重点消息（${d.events.length}）</summary>${eventRows(d.events)}</details>`:''}<p class="quiet news-summary-note">依据已采集的新闻标题整理，官方公告与媒体线索分别标注。</p></section>`;
 }
 function sectorNews(report){
   const rows=report.snapshot.sectors.map(s=>{const ids=new Set(report.narrative[s.id]?.event_refs||[]);const events=report.snapshot.events.filter(e=>ids.has(e.id));return events.length?`<details class="news-references"><summary>${esc(s.name)} · 相关消息（${events.length}）</summary>${eventRows(events)}</details>`:'';}).join('');
   return rows?`<section class="sector-news"><h3>研判引用的新闻证据</h3>${rows}</section>`:'';
 }
 function events(d){
-  const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+  const today=new Intl.DateTimeFormat('en-CA',{year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
   const calendar=d.items.filter(e=>e.kind==='calendar' && e.stamp.slice(0,10)>=today&&e.stamp.slice(0,10)<=d.calendar_max).sort((a,b)=>a.stamp.localeCompare(b.stamp));
+  const released=d.items.filter(e=>e.kind==='calendar'&&e.stamp.slice(0,10)<today&&e.actual!=null).sort((a,b)=>b.stamp.localeCompare(a.stamp)).slice(0,8);
   eventSource=d.items.filter(e=>e.kind!=='calendar');eventFilter='all';eventSearch='';eventShown=20;
-  return `${heading('政策与经济日历','重点事件','美国、中国、欧洲及其他主要市场的政策决定、数据发布与市场事件。')}${newsSummaryPanel(d.daily_summary)}<div class="event-grid"><section class="panel"><div class="event-toolbar"><h2>已发生 <span id="event-count" class="quiet"></span></h2><input id="event-search" type="search" aria-label="搜索事件" placeholder="搜索标题或来源"></div><div class="filters event-filters" role="group" aria-label="事件类别"><button class="selected" data-event-filter="all">全部</button><button data-event-filter="official">官方</button><button data-event-filter="media">媒体</button></div><div id="event-list"></div></section><section class="panel"><h2>未来七天</h2><p class="quiet">官方初步日程可能调整；未注明具体时刻的项目按全天日期显示。</p>${eventRows(calendar)}<small class="calendar-attribution"><a href="https://xoomar.com/markets/calendar" target="_blank" rel="noopener">Data: XOOMAR</a> · Release dates and figures: Bureau of Labor Statistics, Bureau of Economic Analysis, Census Bureau, Federal Reserve Board, FRED (Federal Reserve Bank of St. Louis) and U.S. Treasury.</small></section></div>`;
+  return `${heading('政策与经济日历','重点事件','美国、中国、欧洲及其他主要市场的政策决定、数据发布与市场事件。')}${newsSummaryPanel(d.daily_summary)}<div class="event-grid"><section class="panel"><div class="event-toolbar"><h2>已发生 <span id="event-count" class="quiet"></span></h2><input id="event-search" type="search" aria-label="搜索事件" placeholder="搜索标题或来源"></div><div class="filters event-filters" role="group" aria-label="事件类别"><button class="selected" data-event-filter="all">全部</button><button data-event-filter="official">官方</button><button data-event-filter="media">媒体</button></div><div id="event-list"></div></section><section class="panel"><h2>未来七天</h2><p class="quiet">官方初步日程可能调整；未注明具体时刻的项目按全天日期显示。</p>${calendar.map(calendarRow).join('')}${released.length?`<h2 class="released-title">最近公布</h2>${released.map(calendarRow).join('')}`:''}<small class="calendar-attribution"><a href="https://xoomar.com/markets/calendar" target="_blank" rel="noopener">Data: XOOMAR</a> · Release dates and figures: Bureau of Labor Statistics, Bureau of Economic Analysis, Census Bureau, Federal Reserve Board, FRED (Federal Reserve Bank of St. Louis) and U.S. Treasury.</small></section></div>`;
 }
 function renderEventList(){
   const q=eventSearch.toLocaleLowerCase();
-  const items=eventSource.filter(e=>(eventFilter==='all'||e.kind===eventFilter)&&(!q||`${e.title_zh||''} ${e.title} ${e.source} ${e.topic}`.toLocaleLowerCase().includes(q)));
+  const items=eventSource.filter(e=>(eventFilter==='all'||e.kind===eventFilter)&&(!q||`${isEnglish()?e.title_en||e.title:e.title_zh||e.title} ${e.source} ${e.topic}`.toLocaleLowerCase().includes(q)));
   const visible=items.slice(0,eventShown);
   const list=el('event-list');if(!list)return;
   el('event-count').textContent=`${visible.length} / ${items.length}`;
-  list.innerHTML=`${eventRows(visible)}${items.length>visible.length?'<button class="outline event-more" data-event-more>显示更多</button>':''}`;
+  list.innerHTML=localizeHtml(`${eventRows(visible)}${items.length>visible.length?'<button class="outline event-more" data-event-more>显示更多</button>':''}`);
 }
 function historyPage(){return `${heading('历史研判','历史记录','按日期查看并打开过往研判。')}<section class="panel"><div class="history-toolbar"><label for="history-date">选择日期</label><input id="history-date" type="date"><button class="outline" data-history-search>查询</button><button class="outline" data-history-all>全部日期</button></div><p id="history-count" class="quiet">正在读取…</p><div class="report-grid history-grid"><div><div id="history-list" class="report-list"></div><button class="outline" id="history-more" data-history-more hidden>加载更早记录</button></div><section id="report-detail" class="panel"><p class="empty">选择一份研判查看详情。</p></section></div></section>`;}
-async function fetchHistory(reset=true){const list=el('history-list');if(!list)return;if(reset){historyBefore=null;list.innerHTML='';}const date=el('history-date')?.value||'';historyDate=date;const qs=new URLSearchParams({limit:'50'});if(date)qs.set('date',date);if(historyBefore)qs.set('before_id',String(historyBefore));try{const d=await api(`reports?${qs}`);const rows=d.history.map(r=>`<button class="outline" data-report="${r.id}">${formatTime(r.stamp)} <small>${r.mode==='ai'?'AI':'规则'} · #${r.id}</small></button>`).join('');list.insertAdjacentHTML('beforeend',rows||(!historyBefore?'<p class="empty">该日期没有研判记录。</p>':''));el('history-count').textContent=`已显示 ${list.querySelectorAll('[data-report]').length} 份`;historyBefore=d.next_before_id;el('history-more').hidden=!d.has_more;}catch{el('history-count').textContent='历史记录读取失败，请重试。';}}function reports(d){
+async function fetchHistory(reset=true){
+  const list=el('history-list');if(!list)return;
+  if(reset){historyBefore=null;list.innerHTML='';}
+  const date=el('history-date')?.value||'';historyDate=date;
+  const qs=new URLSearchParams({limit:'50'});if(date)qs.set('date',date);if(historyBefore)qs.set('before_id',String(historyBefore));
+  try{
+    const d=await api(`reports?${qs}`);
+    const rows=d.history.map(r=>`<button class="outline" data-report="${r.id}">${formatTime(r.stamp)} <small>${r.mode==='ai'?'AI':'规则'} · #${r.id}</small></button>`).join('');
+    list.insertAdjacentHTML('beforeend',localizeHtml(rows||(!historyBefore?'<p class="empty">该日期没有研判记录。</p>':'')));
+    el('history-count').textContent=`${isEnglish()?'Showing':'已显示'} ${list.querySelectorAll('[data-report]').length} ${isEnglish()?'reports':'份'}`;
+    historyBefore=d.next_before_id;el('history-more').hidden=!d.has_more;
+  }catch{el('history-count').textContent=isEnglish()?'Could not load history. Please retry.':'历史记录读取失败，请重试。';}
+}
+function reports(d){
   const horizon=h=>h==='short'?'短线 · 3 个观察期':'波段 · 20 个观察期';
   const summary=d.latest_ai?.narrative?.market_summary;
-  return `${heading('历史快照','研判与复盘','逐期核对当时的判断与后来走势。')}<section class="panel market-summary" id="selected-market-summary"><div class="section-head"><div><h2>AI 当前市场总结</h2><p>${summary?`${formatTime(d.latest_ai.stamp)} · 最近一次成功研判`:'尚无成功的 AI 市场总结'}</p></div>${chip(summary?'AI':'待生成',summary?'up':'muted')}</div><div data-market-summary>${directionalSummary(summary||'AI 接口尚未生成有效报告。',d.latest_ai?.narrative?.market_summary_directions)}</div>${researchSources(d.latest_ai)}</section><div class="report-grid"><aside class="panel"><h2>方向回测</h2>${['short','swing'].map(h=>{const m=d.metrics.find(x=>x.horizon===h);return `<div class="note"><b>${horizon(h)}</b><p>${m?`${m.correct} / ${m.samples} 样本同向`:'等待样本达到评估期限'}</p></div>`;}).join('')}${aiScore(d)}<div class="section-head"><h2>历史记录</h2><a class="source" href="#history">查看全部历史</a></div><div class="report-list">${d.history.map(r=>`<button class="outline" data-report="${r.id}">${formatTime(r.stamp)} <small>${r.mode==='ai'?'AI':'规则'} · #${r.id}</small></button>`).join('')||'<p class="empty">等待首轮研判。</p>'}</div>${glossary()}</aside><section id="report-detail" class="panel"><p class="empty">选择一份研判查看证据。</p></section></div>`;
+  return `${heading('历史快照','AI研判','逐期核对当时的判断与后来走势。')}<section class="panel market-summary" id="selected-market-summary"><div class="section-head"><div><h2>AI 当前市场总结</h2><p>${summary?`${formatTime(d.latest_ai.stamp)} · 最近一次成功研判`:'尚无成功的 AI 市场总结'}</p></div>${chip(summary?'AI':'待生成',summary?'up':'muted')}</div><div data-market-summary>${directionalSummary(summary||'AI 接口尚未生成有效报告。',d.latest_ai?.narrative?.market_summary_directions)}</div>${researchSources(d.latest_ai)}</section><div class="report-grid"><aside class="panel"><h2>方向回测</h2>${['short','swing'].map(h=>{const m=d.metrics.find(x=>x.horizon===h);return `<div class="note"><b>${horizon(h)}</b><p>${m?`${m.correct} / ${m.samples} 样本同向`:'等待样本达到评估期限'}</p></div>`;}).join('')}${aiScore(d)}<div class="section-head"><h2>历史记录</h2><a class="source" href="#history">查看全部历史</a></div><div class="report-list">${d.history.map(r=>`<button class="outline" data-report="${r.id}">${formatTime(r.stamp)} <small>${r.mode==='ai'?'AI':'规则'} · #${r.id}</small></button>`).join('')||'<p class="empty">等待首轮研判。</p>'}</div>${glossary()}</aside><section id="report-detail" class="panel"><p class="empty">选择一份研判查看证据。</p></section></div>`;
 }
 function researchSources(report){
   const items=report?.snapshot?.research_sources||[];
@@ -202,24 +242,25 @@ function aiForecasts(report){
   }).join('')}</details>`;
 }
 function aiScore(d){
-  return `<section class="news-references"><h3>AI 独立回测</h3>${(d.ai_metrics||[]).map(m=>`<div class="note"><b>${m.horizon==='short'?'短线 · 3 个观察期':'波段 · 20 个观察期'}</b><p>${m.samples?`同一批样本：AI ${m.ai_correct}/${m.samples}，规则 ${m.rule_correct}/${m.samples}<br>概率误差（Brier）：${fmt(m.brier)}`:'暂无到期样本'}${m.pending?`<br>${m.pending} 条待验证`:''}</p></div>`).join('')}</section>`;
+  return `<section class="news-references"><h3>AI 独立回测</h3>${(d.ai_metrics||[]).map(m=>`<div class="note"><b>${m.horizon==='short'?'短线 · 3 个观察期':'波段 · 20 个观察期'}</b><p>${m.samples?`同一批样本：AI ${m.ai_correct}/${m.samples}，规则 ${m.rule_correct}/${m.samples}<br>Brier 评分：AI ${fmt(m.brier)} · 规则 ${fmt(m.rule_brier)}`:'暂无到期样本'}${m.pending?`<br>${m.pending} 条待验证`:''}</p>${m.by_sector?.length?`<div class="sector-scores">${m.by_sector.filter(s=>s.samples).map(s=>`<p><b>${esc(s.sector)}</b> · AI ${s.ai_correct}/${s.samples} · 规则 ${s.rule_correct}/${s.samples} · Brier ${fmt(s.brier)} / ${fmt(s.rule_brier)}</p>`).join('')}</div>`:''}</div>`).join('')}</section>`;
 }
 async function selectReport(id){
   const target=el('report-detail'); if(!target) return;
+  const request=++reportRequest, requestedLanguage=lang;
   target.dataset.id=id;target.setAttribute('aria-busy','true');
   try{
-    const d=await api(`reports/${id}`); if(!target.isConnected||target.dataset.id!==String(id)) return;
+    const d=await api(`reports/${id}`); if(!target.isConnected||target.dataset.id!==String(id)||request!==reportRequest||requestedLanguage!==lang) return;
     const marketSummary=d.narrative?.market_summary;
     const summaryPanel=el('selected-market-summary');
     if(summaryPanel){
-      summaryPanel.innerHTML=`<div class="section-head"><div><h2>AI 当前市场总结</h2><p>${formatTime(d.stamp)} · 当前选中的研判 · #${d.id}</p></div>${chip(d.mode==='ai'?'AI':'规则','muted')}</div><div data-market-summary>${directionalSummary(marketSummary||'该期未保存 AI 市场总结。',d.narrative?.market_summary_directions)}</div>${researchSources(d)}`;
+      summaryPanel.innerHTML=localizeHtml(`<div class="section-head"><div><h2>AI 当前市场总结</h2><p>${formatTime(d.stamp)} · 当前选中的研判 · #${d.id}</p></div>${chip(d.mode==='ai'?'AI':'规则','muted')}</div><div data-market-summary>${directionalSummary(marketSummary||'该期未保存 AI 市场总结。',d.narrative?.market_summary_directions)}</div>${researchSources(d)}`);
     }
-    target.innerHTML=`<div class="section-head"><div><h2>${formatTime(d.stamp)} · ${d.mode==='ai'?'AI':'规则'}研判</h2><p>版本 ${esc(d.snapshot.version)}</p></div></div>${!summaryPanel&&marketSummary?`<section class="report-summary"><h3>当时的 AI 市场总结</h3>${directionalSummary(marketSummary,d.narrative?.market_summary_directions)}</section>`:''}${d.snapshot.sectors.map(s=>sectorCard(s,d.narrative[s.id],null,true)).join('')}<p class="quiet trigger-guidance">边界随均线更新。连续两次越界确认方向，连续两次回到区间转为震荡。下一验证点为来源发布新数据后。</p>${sectorNews(d)}<details class="news-references"><summary>当时纳入研判的全部事件（${d.snapshot.events.length}）</summary>${eventRows(d.snapshot.events)}</details>`;
+    target.innerHTML=localizeHtml(`<div class="section-head"><div><h2>${formatTime(d.stamp)} · ${d.mode==='ai'?'AI':'规则'}研判</h2><p>版本 ${esc(d.snapshot.version)}</p></div></div>${!summaryPanel&&marketSummary?`<section class="report-summary"><h3>当时的 AI 市场总结</h3>${directionalSummary(marketSummary,d.narrative?.market_summary_directions)}</section>`:''}${d.snapshot.sectors.map(s=>sectorCard(s,d.narrative[s.id],null,true,d.ai_forecasts||[])).join('')}<p class="quiet trigger-guidance">边界随均线更新。连续两次越界确认方向，连续两次回到区间转为震荡。下一验证点为来源发布新数据后。</p>${sectorNews(d)}<details class="news-references"><summary>当时纳入研判的全部事件（${d.snapshot.events.length}）</summary>${eventRows(d.snapshot.events)}</details>`);
     if(!summaryPanel)target.insertAdjacentHTML('beforeend',researchSources(d));
     target.insertAdjacentHTML('beforeend',aiForecasts(d));
     main.querySelectorAll('[data-report]').forEach(b=>b.classList.toggle('selected',b.dataset.report===String(id)));
-  }catch{if(target.dataset.id===String(id))target.textContent='研判读取失败，请重试。';}
-  finally{target.setAttribute('aria-busy','false');}
+  }catch{if(target.dataset.id===String(id)&&request===reportRequest&&requestedLanguage===lang)target.textContent=isEnglish()?'Could not load research. Please retry.':'研判读取失败，请重试。';}
+  finally{if(request===reportRequest)target.setAttribute('aria-busy','false');}
 }
 async function load(refresh=false){
   const page=location.hash.slice(1)||'overview'; const route=pages.includes(page)?page:'overview';const id=++generation;
@@ -230,12 +271,13 @@ async function load(refresh=false){
     if(route==='overview')cache=d;
     const open=refresh?[...main.querySelectorAll('.sector[open]')].map(x=>x.dataset.sector):[];
     stopHeatmaps?.();stopHeatmaps=undefined;
-    main.innerHTML=({overview,market,heatmaps,events,reports,history:historyPage}[route])(d);
+    const renderer=route==='heatmaps'?()=>heatmaps(lang):({overview,market,heatmaps,reports,history:historyPage}[route]||events);
+    main.innerHTML=localizeHtml(renderer(d));
     if(open.length)main.querySelectorAll('.sector').forEach(x=>{x.open=open.includes(x.dataset.sector);});
     if(route==='reports'&&d.history.length)selectReport(d.history[0].id);if(route==='history')fetchHistory();
     if(route==='events')renderEventList();
     if(current&&current!==route&&!refresh)window.scrollTo(0,0);
-    if(route==='heatmaps')stopHeatmaps=initHeatmaps(main);
+    if(route==='heatmaps')stopHeatmaps=initHeatmaps(main,lang);
     current=route;
   }catch{if(id===generation&&!refresh){
     stopHeatmaps?.();stopHeatmaps=undefined;
@@ -255,6 +297,32 @@ main.addEventListener('click',(e)=>{
   }
 });
 main.addEventListener('input',(e)=>{if(e.target.id==='event-search'){eventSearch=e.target.value;eventShown=20;renderEventList();}});
+const languageSwitch=el('language-switch');
+const englishContentObserver=new MutationObserver(records=>{
+  if(!isEnglish())return;
+  for(const record of records)for(const node of record.addedNodes){
+    if(node.nodeType!==Node.ELEMENT_NODE)continue;
+    const translated=localizeHtml(node.innerHTML);
+    if(translated!==node.innerHTML)node.innerHTML=translated;
+  }
+});
+englishContentObserver.observe(main,{childList:true,subtree:true});
+function setPageLanguage(){
+  document.documentElement.lang=isEnglish()?'en':'zh-CN';
+  timeFormat=new Intl.DateTimeFormat(isEnglish()?'en-US':'zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+  numbers=new Intl.NumberFormat(isEnglish()?'en-US':'zh-CN',{maximumFractionDigits:4});
+  languageSwitch.value=lang;
+  el('brand-subtitle').textContent=isEnglish()?'Global Market AI View':'全球金融AI看板';
+  const nav=document.querySelector('nav');nav.innerHTML=isEnglish()?localizeHtml(navigationMarkup):navigationMarkup;
+  nav.setAttribute('aria-label',isEnglish()?'Primary navigation':'主导航');
+  const footer=document.querySelector('footer');footer.innerHTML=isEnglish()?localizeHtml(footerMarkup):footerMarkup;
+  main.innerHTML=isEnglish()?localizeHtml(main.innerHTML):main.innerHTML;
+}
+languageSwitch.addEventListener('change',async()=>{
+  reportRequest++;
+  setLanguage(languageSwitch.value);setPageLanguage();await load();
+});
+setPageLanguage();
 window.addEventListener('hashchange',()=>load());
 setInterval(()=>{if(current==='overview'&&!document.hidden)load(true);},60000);
 load();

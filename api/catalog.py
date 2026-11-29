@@ -49,7 +49,7 @@ for key,name,group,unit,freq in [
     ('uscore_yoy','美国核心 CPI · 同比','宏观','%','月度'),
     ('jobs_delta','美国非农就业月增','宏观','千人','月度'),
     ('dollar','美元广义指数 · 美联储','外汇','指数','日度'),
-    ('vix','VIX 收盘指数','宏观','点','日线'),
+    ('vix','VIX恐慌指数','宏观','点','日线'),
     ('hy_oas','美国高收益债 OAS','宏观','%','日度'),
 ]:
     add(key,name,group,unit,freq,'FRED')

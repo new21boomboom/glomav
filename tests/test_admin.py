@@ -31,7 +31,7 @@ class AdminTests(unittest.TestCase):
         with store.session() as db:
             for fingerprint, stamp in [('calendar-inside',inside),('calendar-outside',outside)]:
                 db.execute("INSERT INTO events(fingerprint,title,title_zh,stamp,source,url,kind,topic,seen) VALUES(?,?,?,?,?,?,?,?,?)",(fingerprint,'重要数据','重要数据',stamp,'测试来源','https://example.com','calendar','美国数据','2026-11-28T00:00:00+00:00'))
-        response=self.client.get('/api/overview')
+        response=self.client.get('/api/overview?tz=Asia/Shanghai')
         self.assertEqual(response.status_code,200)
         calendar=response.json()['calendar']
         self.assertTrue(any(event['fingerprint']=='calendar-inside' for event in calendar))
@@ -146,13 +146,16 @@ class AdminTests(unittest.TestCase):
         self.login()
         with store.session() as db:
             db.execute("INSERT INTO reports(stamp,mode,signature,snapshot,narrative) VALUES(?,?,?,?,?)",(store.now(),'ai','old','{"sectors":[]}','{}'))
-        with patch('api.engine.research.collect',return_value=([],[])), patch('api.engine.model_call',side_effect=requests.ReadTimeout()), patch('api.engine.review'):
+        with patch('api.engine.research.collect',return_value=([],[])), patch('api.engine.model_call',side_effect=requests.ReadTimeout()) as model, patch('api.engine.time.sleep') as sleep, patch('api.engine.review'):
             engine.analyse(force=True)
+        self.assertEqual(model.call_count,4)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list],[1,2,4])
         with store.session() as db:
             check=db.execute('SELECT status,detail FROM checks ORDER BY id DESC LIMIT 1').fetchone()
         self.assertEqual(check['status'],'ai_error')
         self.assertIn('ReadTimeout',check['detail'])
         self.assertIn('95',check['detail'])
+        self.assertIn('已重试3次',check['detail'])
         self.assertIn('ReadTimeout',self.client.get('/api/admin/config').json()['ai_status']['detail'])
 
     def test_ticker_selection_order_and_no_public_job_status(self):
@@ -166,14 +169,34 @@ class AdminTests(unittest.TestCase):
 
     def test_prompt_and_ai_revision_reach_worker(self):
         self.login()
+        stored=self.client.get('/api/admin/config').json()['prompts']['research']
+        with store.session() as db:
+            saved=json.loads(store.setting(db,'admin_config','{}'))['prompts']['research']
+        self.assertEqual(stored,saved)
+        self.assertIn('证据引用格式',stored)
         with store.session() as db:before=engine.effective_signature(engine.snapshot(db))
         response=self.save({'prompts':{'research':'只使用数据，返回原有结构。'},'ai':{'name':'finboard','model':'new-model'}})
         self.assertEqual(response.status_code,200,response.text)
         with store.session() as db:after=engine.effective_signature(engine.snapshot(db))
         self.assertNotEqual(before,after)
-        self.assertEqual(runtime.prompt('research'),'只使用数据，返回原有结构。')
+        self.assertTrue(runtime.prompt('research').startswith('只使用数据，返回原有结构。'))
+        self.assertIn('证据引用格式',runtime.prompt('research'))
         self.assertEqual(runtime.model()['model'],'new-model')
         self.assertEqual(self.save({'interval':47}).status_code,422)
+
+    def test_default_english_prompt_migrates_but_custom_prompt_is_preserved(self):
+        with store.session() as db:
+            config=runtime.read(db)
+            config.setdefault('prompts',{})['research_en']=runtime.LEGACY_DEFAULT_RESEARCH_EN
+            runtime.write(db,config)
+            runtime.ensure_prompts(db)
+            upgraded=runtime.read(db)
+            self.assertEqual(upgraded['prompts']['research_en'],runtime.DEFAULT_RESEARCH_EN)
+            config=upgraded
+            config['prompts']['research_en']='Keep my custom English instructions.'
+            runtime.write(db,config)
+            runtime.ensure_prompts(db)
+            self.assertEqual(runtime.read(db)['prompts']['research_en'],'Keep my custom English instructions.')
 
     def test_root_model_url_and_dynamic_prompt_are_used(self):
         self.assertEqual(runtime.model_url('https://provider.example'),'https://provider.example/v1/chat/completions')
@@ -184,7 +207,9 @@ class AdminTests(unittest.TestCase):
         response.json.return_value={'choices':[{'message':{'content':json.dumps({'market_summary':'市场等待数据。','sectors':[]},ensure_ascii=False)}}]}
         with patch('api.engine.requests.post',return_value=response) as post:
             engine.model_call({'version':'test','sectors':[],'events':[]})
-            self.assertTrue(post.call_args.kwargs['json']['messages'][0]['content'].startswith('custom-market-prompt\n'))
+            system_prompt=post.call_args.kwargs['json']['messages'][0]['content']
+            self.assertTrue(system_prompt.startswith('custom-market-prompt\n'))
+            self.assertIn('证据引用格式',system_prompt)
 
     def test_source_settings_control_collection(self):
         from api.worker import tasks,collect

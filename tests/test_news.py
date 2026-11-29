@@ -21,19 +21,22 @@ class NewsTests(unittest.TestCase):
         with store.session() as db:
             return db.execute('INSERT INTO events(fingerprint,title,title_zh,stamp,source,url,kind,topic,seen) VALUES(?,?,?,?,?,?,?,?,?)',(store.digest([title,stamp,source,kind]),title,title,stamp,source,'https://example.com/news',kind,topic,seen or stamp)).lastrowid
     def snap(self,events):
-        return {'version':engine.RULE_VERSION,'sectors':[],'events':events,'news_date':'2026-11-28','news_as_of':self.when.isoformat(),'today_event_ids':[e['id'] for e in events]}
+        cutoff=self.when-dt.timedelta(hours=24)
+        ids=[e['id'] for e in events]
+        return {'version':engine.RULE_VERSION,'sectors':[],'events':events,'news_date':'2026-11-28','news_as_of':self.when.isoformat(),'news_window_start':cutoff.isoformat(),'news_window_end':self.when.isoformat(),'news_window_event_ids':ids,'today_event_ids':ids}
     def save_report(self,snap,narrative,stamp=None):
         with store.session() as db:
             return db.execute('INSERT INTO reports(stamp,mode,signature,snapshot,narrative) VALUES(?,?,?,?,?)',(stamp or self.when.isoformat(),'ai','test',store.dumps(snap),store.dumps(narrative))).lastrowid
-    def test_beijing_day_excludes_future_unseen_and_calendar(self):
-        good=self.event('跨时区发布的新闻','2026-11-27T16:05:00+00:00')
-        self.event('昨天的新闻','2026-11-27T15:59:00+00:00')
+    def test_rolling_24_hour_window_includes_boundary_and_excludes_older_future_unseen_and_calendar(self):
+        exact=self.event('恰好24小时前','2026-11-27T08:00:00+00:00')
+        good=self.event('窗口内新闻','2026-11-27T16:05:00+00:00')
+        self.event('超过24小时的新闻','2026-11-27T07:59:59+00:00')
         self.event('尚未发布','2026-11-28T08:01:00+00:00')
         self.event('尚未采集','2026-11-28T07:00:00+00:00',seen='2026-11-28T08:01:00+00:00')
         self.event('今天日历','2026-11-28',kind='calendar')
         with store.session() as db:
-            rows=news.today_events(db,self.when)
-        self.assertEqual([e['id'] for e in rows],[good])
+            rows=news.window_events(db,self.when)
+        self.assertEqual({e['id'] for e in rows},{good,exact})
     def test_selection_balances_topics_and_limits_each_publisher(self):
         for i in range(20):self.event('中国新闻'+str(i),'2026-11-28T07:00:00+00:00',source='新浪',topic='中国市场')
         global_id=self.event('全球市场消息','2026-11-28T06:00:00+00:00')
@@ -41,10 +44,54 @@ class NewsTests(unittest.TestCase):
         with store.session() as db:rows=news.today_events(db,self.when)
         self.assertIn(global_id,[e['id'] for e in rows]);self.assertIn(official_id,[e['id'] for e in rows])
         self.assertLessEqual(sum(e['source']=='新浪' for e in rows),4)
+    def test_english_news_excludes_chinese_publishers_but_keeps_official_notices(self):
+        for i in range(20):self.event('China media headline '+str(i),'2026-11-28T07:00:00+00:00',source='新浪',topic='中国市场')
+        foreign=self.event('Global market headline','2026-11-28T06:00:00+00:00',source='Reuters')
+        official=self.event('Official release','2026-11-28T05:00:00+00:00',kind='official',source='中国人民银行')
+        with store.session() as db:rows=news.today_events(db,self.when,lang='en')
+        media=[row for row in rows if row['kind']=='media']
+        chinese=sum(row['source']=='新浪' for row in media)
+        self.assertIn(foreign,[row['id'] for row in rows])
+        self.assertIn(official,[row['id'] for row in rows])
+        self.assertLessEqual(chinese/len(media) if media else 0,.15)
+
+    def test_english_event_page_applies_chinese_media_cap(self):
+        for i in range(16):self.event('CN story '+str(i),'2026-11-28T07:00:00+00:00',source='新浪')
+        for i in range(16):self.event('Global story '+str(i),'2026-11-28T06:00:00+00:00',source='Reuters')
+        self.event('Official release','2026-11-28T05:00:00+00:00',kind='official',source='中国人民银行')
+        with TestClient(app) as client:
+            rows=client.get('/api/events?lang=en').json()['items']
+        media=[row for row in rows if row['kind']=='media']
+        chinese=sum('新浪' in row['source'] for row in media)
+        self.assertLessEqual(chinese/len(media) if media else 0,.15)
+
+    def test_english_prompt_is_native_and_snapshot_omits_china_rates_sector(self):
+        with store.session() as db:
+            snap=engine.snapshot(db,'en')
+        self.assertEqual(snap['lang'],'en')
+        self.assertNotIn('cn_rates',[sector['id'] for sector in snap['sectors']])
+        snap.update({'sectors':[],'events':[],'today_event_ids':[],'news_window_event_ids':[],'news_date':'2026-11-28','news_as_of':self.when.isoformat()})
+        answer={'market_summary':'Global markets await confirmation.','market_summary_directions':[],'news_summary':'No material headlines were available.','news_refs':[],'sectors':[]}
+        response=Mock(ok=True,is_redirect=False)
+        response.json.return_value={'choices':[{'message':{'content':json.dumps(answer)}}]}
+        with patch('api.engine.requests.post',return_value=response) as post:
+            engine.model_call(snap)
+        system=post.call_args.kwargs['json']['messages'][0]['content']
+        self.assertIn('global markets',system.lower())
+        self.assertNotIn('中国',system)
+    def test_recent_event_limit_keeps_official_releases_when_media_dominates(self):
+        for i in range(8):self.event('Media headline '+str(i),'2026-11-29T11:5'+str(i)+':00+00:00',source='Media '+str(i))
+        official_id=self.event('Official policy release','2026-11-27T10:00:00+00:00',kind='official',source='Central Bank')
+        with store.session() as db:rows=engine.recent_events(db,limit=3)
+        self.assertEqual(len(rows),3)
+        self.assertIn(official_id,[row['id'] for row in rows])
+
     def test_model_receives_media_and_rejects_unknown_news_evidence(self):
         self.event('美国市场消息','2026-11-28T07:00:00+00:00')
-        with store.session() as db:rows=news.today_events(db,self.when)
+        with store.session() as db:rows=news.window_events(db,self.when)
         snap=self.snap(rows)
+        old_id=self.event('窗口外背景新闻','2026-11-27T07:59:59+00:00')
+        with store.session() as db:snap['events'].append(dict(db.execute('SELECT * FROM events WHERE id=?',(old_id,)).fetchone()))
         snap['sectors']=[{'id':'us','name':'美国股市','frames':{},'focus':'观察消息与行情','evidence':{}}]
         answer={'market_summary':'市场等待确认。','news_summary':'媒体报道美国市场消息，影响仍需行情验证。','news_refs':[rows[0]['id']],'sectors':[{'id':'us','thesis':'市场消息待验证。','counter':'行情尚未确认。','action':'等待市场验证。','refs':[],'event_refs':[rows[0]['id']]}]}
         response=Mock(ok=True,is_redirect=False)
@@ -52,33 +99,34 @@ class NewsTests(unittest.TestCase):
         with patch('api.engine.requests.post',return_value=response) as post:
             result=engine.model_call(snap)
             sent=json.loads(post.call_args.kwargs['json']['messages'][1]['content'])
-            self.assertEqual(sent['events'][0]['kind'],'media');self.assertTrue(sent['events'][0]['is_today'])
+            self.assertEqual(sent['events'][0]['kind'],'media');self.assertTrue(sent['events'][0]['in_news_window'])
             self.assertEqual(result['news_refs'],[rows[0]['id']])
             self.assertEqual(result['us']['event_refs'],[rows[0]['id']])
-            answer['sectors'][0]['event_refs']=[99999]
+            answer['sectors'][0]['event_refs']=[old_id]
             with self.assertRaises(ValueError):engine.model_call(snap)
             answer['sectors'][0]['event_refs']=[rows[0]['id']]
-            answer['news_refs']=[99999]
+            answer['news_refs']=[old_id]
             with self.assertRaises(ValueError):engine.model_call(snap)
             answer['news_refs']=[]
             with self.assertRaises(ValueError):engine.model_call(snap)
-    def test_empty_day_has_explicit_message_and_signature_changes_with_date(self):
+    def test_empty_window_has_explicit_message_and_signature_changes_with_news_ids(self):
         snap=self.snap([])
         answer={'market_summary':'市场等待确认。','sectors':[]}
         response=Mock(ok=True,is_redirect=False)
         response.json.return_value={'choices':[{'message':{'content':json.dumps(answer,ensure_ascii=False)}}]}
         with patch('api.engine.requests.post',return_value=response):result=engine.model_call(snap)
-        self.assertIn('尚无当天',result['news_summary'])
-        other={**snap,'news_date':'2026-11-29'}
+        self.assertIn('过去24小时',result['news_summary'])
+        other={**snap,'news_window_event_ids':[999]}
         self.assertNotEqual(engine.effective_signature(snap),engine.effective_signature(other))
-    def test_summary_uses_same_day_snapshot_and_new_news_waits_for_next_run(self):
+    def test_summary_uses_rolling_window_snapshot_and_new_news_waits_for_next_run(self):
         first=self.event('央行公告','2026-11-28T06:00:00+00:00',kind='official',source='央行')
-        with store.session() as db:rows=news.today_events(db,self.when)
+        with store.session() as db:rows=news.window_events(db,self.when)
         narrative={'news_summary':'央行发布公告，政策影响待确认。','news_refs':[first],'market_summary':'观察政策。'}
         snap=self.snap(rows);rid=self.save_report(snap,narrative)
         self.event('后续市场新闻','2026-11-28T07:30:00+00:00')
         with store.session() as db:result=news.summary_view(db,self.when)
         self.assertEqual(result['report_id'],rid);self.assertEqual(result['pending_count'],1)
+        self.assertEqual(result['window_start'],snap['news_window_start'])
         self.assertEqual([e['id'] for e in result['events']],[first])
         with store.session() as db:tomorrow=news.summary_view(db,self.when+dt.timedelta(days=1))
         self.assertIsNone(tomorrow['summary']);self.assertEqual(tomorrow['status'],'no_news')
@@ -87,12 +135,40 @@ class NewsTests(unittest.TestCase):
             self.assertEqual(response.status_code,200)
             self.assertEqual(response.json()['narrative']['news_summary'],narrative['news_summary'])
             self.assertEqual(response.json()['snapshot']['today_event_ids'],[first])
+            self.assertEqual(response.json()['snapshot']['news_window_event_ids'],[first])
             latest=client.get('/api/reports').json()['latest_ai']
             self.assertEqual(latest['snapshot']['news_date'],'2026-11-28')
             self.assertIn('daily_summary',client.get('/api/events').json())
+    def test_summary_date_uses_viewer_timezone(self):
+        from zoneinfo import ZoneInfo
+        instant=dt.datetime(2026,11,28,5,tzinfo=store.UTC)
+        with store.session() as db:
+            result=news.summary_view(db,instant,timezone=ZoneInfo('America/Los_Angeles'))
+        self.assertEqual(result['date'],'2026-11-27')
+
+    def test_report_date_filter_uses_viewer_local_midnight_and_rejects_invalid_timezone(self):
+        payload={'version':engine.RULE_VERSION,'sectors':[],'events':[],'today_event_ids':[],'lang':'zh'}
+        with store.session() as db:
+            before=db.execute("INSERT INTO reports(stamp,mode,signature,snapshot,narrative,lang) VALUES('2026-11-29T07:59:59+00:00','ai','before',?,'{}','zh')",(store.dumps(payload),)).lastrowid
+            included=db.execute("INSERT INTO reports(stamp,mode,signature,snapshot,narrative,lang) VALUES('2026-11-29T08:00:00+00:00','ai','included',?,'{}','zh')",(store.dumps(payload),)).lastrowid
+        with TestClient(app) as client:
+            response=client.get('/api/reports?date=2026-11-29&tz=America/Los_Angeles')
+            self.assertEqual(response.status_code,200)
+            self.assertEqual([row['id'] for row in response.json()['history']],[included])
+            self.assertNotIn(before,[row['id'] for row in response.json()['history']])
+            self.assertEqual(client.get('/api/overview?tz=Not/A_Timezone').status_code,422)
+    def test_reports_api_returns_only_the_requested_language(self):
+        payload={'version':engine.RULE_VERSION,'sectors':[],'events':[],'today_event_ids':[],'lang':'zh'}
+        with store.session() as db:
+            db.execute("INSERT INTO reports(stamp,mode,signature,snapshot,narrative,lang) VALUES('2026-11-28','ai','zh',?,'{}','zh')",(store.dumps(payload),))
+            payload['lang']='en'
+            en_id=db.execute("INSERT INTO reports(stamp,mode,signature,snapshot,narrative,lang) VALUES('2026-11-28','ai','en',?,'{}','en')",(store.dumps(payload),)).lastrowid
+        with TestClient(app) as client:
+            self.assertEqual([row['id'] for row in client.get('/api/reports?lang=en').json()['history']],[en_id])
+            self.assertEqual(client.get(f'/api/reports/{en_id}?lang=zh').status_code,404)
     def test_analysis_saves_news_and_sector_evidence_in_report(self):
         first=self.event('市场消息','2026-11-28T06:00:00+00:00')
-        with store.session() as db:rows=news.today_events(db,self.when)
+        with store.session() as db:rows=news.window_events(db,self.when)
         snap=self.snap(rows);narrative={'market_summary':'市场观察。','news_summary':'当日市场消息。','news_refs':[first]}
         with patch('api.engine.snapshot',return_value=snap),patch('api.engine.model_enabled',return_value=True),patch('api.engine.model_call',return_value=narrative):engine.analyse(force=True)
         with store.session() as db:r=db.execute('SELECT snapshot,narrative FROM reports').fetchone()

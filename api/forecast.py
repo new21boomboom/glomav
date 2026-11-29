@@ -47,7 +47,7 @@ def parse(raw, targets):
     return list(found.values())
 
 
-def save(db, report, snap, forecasts, issued_at):
+def save(db, report, snap, forecasts, issued_at, lang='zh'):
     sectors={s['id']:s for s in snap['sectors']}
     issued=news.event_time(issued_at)
     for item in forecasts:
@@ -55,9 +55,9 @@ def save(db, report, snap, forecasts, issued_at):
         if db.execute('SELECT 1 FROM obs WHERE series=? AND period>? AND period<=? AND seen<=? LIMIT 1',
                       (point['series'],point['period'],last_closed(point['series'], issued),issued_at)).fetchone():
             continue
-        db.execute('''INSERT OR IGNORE INTO ai_forecasts(report,sector,title,horizon,series,period,start,basis,baseline,p,invalidation)
-          VALUES(?,?,?,?,?,?,?,?,?,?,?)''',(report,sector['id'],sector['name'],horizon,point['series'],point['period'],
-          point['value'],sector['basis'],sector['frames'][horizon]['side'],store.dumps(item['p']),item['invalidation']))
+        db.execute('''INSERT OR IGNORE INTO ai_forecasts(report,sector,title,horizon,series,period,start,basis,baseline,p,invalidation,lang)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?)''',(report,sector['id'],sector['name'],horizon,point['series'],point['period'],
+          point['value'],sector['basis'],sector['frames'][horizon]['side'],store.dumps(item['p']),item['invalidation'],lang))
 
 
 def review(db, when=None):
@@ -79,27 +79,44 @@ def review(db, when=None):
         actual=1 if delta>band else -1 if delta<-band else 0
         p=json.loads(row['p'])
         brier=sum((value/100-int(index==actual+1))**2 for index,value in enumerate(p))
-        db.execute('UPDATE ai_forecasts SET realised=?,endperiod=?,end_value=?,brier=? WHERE sector=? AND horizon=? AND series=? AND period=?',
-                   (actual,end['period'],end['value'],brier,row['sector'],horizon,series,row['period']))
+        db.execute('UPDATE ai_forecasts SET realised=?,endperiod=?,end_value=?,brier=? WHERE lang=? AND sector=? AND horizon=? AND series=? AND period=?',
+                   (actual,end['period'],end['value'],brier,row['lang'],row['sector'],horizon,series,row['period']))
 
 
 def detail(db, report):
-    return [{**dict(row),'p':json.loads(row['p'])} for row in db.execute('SELECT * FROM ai_forecasts WHERE report=? ORDER BY sector,horizon', (report,))]
+    return [{**dict(row),'p':json.loads(row['p'])} for row in db.execute('SELECT * FROM ai_forecasts WHERE report=? ORDER BY sector,horizon,series,period', (report,))]
 
 
-def metrics(db):
-    result={h:{'horizon':h,'samples':0,'pending':0,'ai_correct':0,'rule_correct':0,'brier':None} for h in HORIZONS}
-    for row in db.execute('SELECT horizon,baseline,p,realised,brier FROM ai_forecasts'):
+def metrics(db,lang='zh'):
+    result={h:{'horizon':h,'samples':0,'pending':0,'ai_correct':0,'rule_correct':0,'brier':0,'rule_brier':0,'by_sector':[]} for h in HORIZONS}
+    groups={h:{} for h in HORIZONS}
+    for row in db.execute('SELECT horizon,sector,title,baseline,p,realised,brier FROM ai_forecasts WHERE lang=?',(lang,)):
         r=result[row['horizon']]
+        group=groups[row['horizon']].setdefault(row['sector'],{'sector':row['title'],'samples':0,'pending':0,'ai_correct':0,'rule_correct':0,'brier':0,'rule_brier':0})
         if row['realised'] is None:
             r['pending']+=1
+            group['pending']+=1
             continue
-        r['samples']+=1
         p=json.loads(row['p']);actual=row['realised']
-        r['ai_correct']+=p.count(max(p))==1 and p.index(max(p))==actual+1
-        r['rule_correct']+=actual==row['baseline']
-        r['brier']=(r['brier'] or 0)+row['brier']
+        ai_hit=p.count(max(p))==1 and p.index(max(p))==actual+1
+        rule_hit=actual==row['baseline']
+        rule_brier=sum((int(index==actual+1)-int(index==row['baseline']+1))**2 for index in range(3))
+        r['samples']+=1;r['ai_correct']+=ai_hit;r['rule_correct']+=rule_hit
+        r['brier']+=row['brier'];r['rule_brier']+=rule_brier
+        group['samples']+=1;group['ai_correct']+=ai_hit;group['rule_correct']+=rule_hit
+        group['brier']+=row['brier'];group['rule_brier']+=rule_brier
     for row in result.values():
         if row['samples']:
             row['brier']=round(row['brier']/row['samples'],3)
+            row['rule_brier']=round(row['rule_brier']/row['samples'],3)
+        else:
+            row['brier']=row['rule_brier']=None
+        horizon_groups=groups[row['horizon']]
+        for group in horizon_groups.values():
+            if group['samples']:
+                group['brier']=round(group['brier']/group['samples'],3)
+                group['rule_brier']=round(group['rule_brier']/group['samples'],3)
+            else:
+                group['brier']=group['rule_brier']=None
+        row['by_sector']=sorted(horizon_groups.values(),key=lambda item:item['sector'])
     return list(result.values())

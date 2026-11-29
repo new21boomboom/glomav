@@ -24,6 +24,7 @@ TREAS='https://home.treasury.gov/resource-center/data-chart-center/interest-rate
 KRAKEN='https://api.kraken.com/0/public/OHLC'
 FED_MPT='https://www.atlantafed.org/research-and-data/data/market-probability-tracker'
 XOOMAR_CALENDAR='https://xoomar.com/api/markets/calendar'
+BEA_CALENDAR='https://www.bea.gov/news/schedule/ics/online-calendar-subscription.ics'
 
 def get(url,**kw):
     headers={'User-Agent':'Finboard/1.0 (personal market research)'};headers.update(kw.pop('headers',{}))
@@ -279,10 +280,12 @@ def hkma():
     u='https://api.hkma.gov.hk/public/market-data-and-statistics/monthly-statistical-bulletin/financial/capital-market-statistics?pagesize=60'
     return [obs('hsi',x['end_of_month'],x['eq_mkt_hs_index'],u) for x in get(u).json()['result']['records'] if x['eq_mkt_hs_index'] is not None],[]
 
-def event(title,stamp,source,url,kind='official',topic='宏观政策'):
+def event(title,stamp,source,url,kind='official',topic='宏观政策',*,period_label=None,previous=None,forecast=None,actual=None,unit=None):
     parsed=urlparse(url)
     if parsed.scheme not in ('https','http') or not parsed.netloc:raise ValueError('invalid event link')
-    return (re.sub(r'\s+',' ',title).strip()[:250],stamp,source,url,kind,topic)
+    metadata=tuple(str(value).strip()[:160] if value is not None and str(value).strip() else None
+                   for value in (period_label,previous,forecast,actual,unit))
+    return (re.sub(r'\s+',' ',title).strip()[:250],stamp,source,url,kind,topic,*metadata)
 
 def federal():
     events=[]
@@ -362,7 +365,7 @@ def parse_xoomar_calendar(payload,today=None):
     agencies={'bea':'BEA','bls':'BLS','census':'美国人口普查局','dol':'美国劳工统计局','fed':'美联储','treasury':'美国财政部'}
     for row in rows:
         if not isinstance(row,dict) or row.get('importance') not in ('high','med','medium'):continue
-        agency=row.get('source');title=row.get('eventName');scheduled=row.get('scheduledAt');url=row.get('canonicalUrl')
+        agency=row.get('source');title=row.get('eventName');scheduled=row.get('scheduledAt');url=row.get('canonicalUrl') or payload.get('canonicalUrl')
         if agency not in agencies or not isinstance(title,str) or not title.strip() or not isinstance(scheduled,str):continue
         try:stamp=dt.datetime.fromisoformat(scheduled.replace('Z','+00:00'))
         except ValueError:continue
@@ -373,8 +376,25 @@ def parse_xoomar_calendar(payload,today=None):
         if parsed.scheme!='https' or parsed.hostname!='xoomar.com':continue
         period=row.get('periodLabel')
         if isinstance(period,str) and period.strip():title=f'{title.strip()} · {period.strip()}'
-        events.append(event(title,stamp.astimezone(UTC).isoformat(),f'XOOMAR · {agencies[agency]}',url,'calendar','美国政策' if agency=='fed' else '美国数据'))
+        events.append(event(title,stamp.astimezone(UTC).isoformat(),f'XOOMAR · {agencies[agency]}',url,'calendar','美国政策' if agency=='fed' else '美国数据',
+                            period_label=period,previous=row.get('previous'),forecast=row.get('forecast'),actual=row.get('actual'),unit=row.get('unit')))
     return events
+
+def parse_bea_calendar(content,today=None):
+    today=today or dt.datetime.now(UTC).date();end=today+dt.timedelta(days=35);items=[]
+    for entry in Calendar.from_ical(content).walk('VEVENT'):
+        title=str(entry.get('SUMMARY','')).strip();lower=title.lower()
+        if not any(term in lower for term in ('gross domestic product','personal income and outlays')):continue
+        begin=entry.decoded('DTSTART');date=begin.date() if isinstance(begin,dt.datetime) else begin
+        if not today<=date<=end:continue
+        stamp=begin.astimezone(UTC).isoformat() if isinstance(begin,dt.datetime) else begin.isoformat()
+        url=str(entry.get('URL') or BEA_CALENDAR)
+        items.append(event(title,stamp,'美国 BEA',url,'calendar','美国数据'))
+    if not items:raise ValueError('BEA release calendar has no upcoming GDP or PCE dates')
+    return items
+
+def bea_calendar():
+    return [],parse_bea_calendar(get(BEA_CALENDAR).content)
 
 def xoomar_calendar():
     key=os.getenv('XOOMAR_API_KEY','').strip()

@@ -1,0 +1,14 @@
+.brand>span{font-size:20px}
+.brand small{font-size:12px}
+.brand small:lang(zh-CN){letter-spacing:1px}
+.language-picker select{min-height:34px;padding:5px 25px 5px 9px;border:1px solid #b7c5bb;border-radius:6px;background:#fff;color:var(--ink);font-weight:400}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.over-grid>section>.section-head>.chip.up{background:#e1eff8;color:#245a78}
+@media(min-width:601px){.report-grid #report-detail .sector summary,.sector-list .sector summary{grid-template-columns:minmax(0,1.3fr) minmax(0,.85fr) minmax(0,.85fr) 180px}}
+html:lang(en) .pos,html:lang(en) .spark.up{color:#23834c;stroke:#23834c}
+html:lang(en) .neg,html:lang(en) .spark.down{color:#c43d3d;stroke:#c43d3d}
+html:lang(en) .sector-direction .chip.up,html:lang(en) .market-card .chip.up{background:#e5f1e8;color:#286b43}
+html:lang(en) .sector-direction .chip.down,html:lang(en) .market-card .chip.down{background:#f8e7e6;color:#a93434}
+html:lang(en) .summary-arrow.up{color:#23834c}
+html:lang(en) .summary-arrow.down{color:#c43d3d}
+@media(max-width:830px){.top-inner{flex-wrap:wrap;gap:8px 14px;padding-block:7px}.top nav{order:3;width:100%;overflow-x:auto;min-height:38px}.top-tools{margin-left:auto}}
