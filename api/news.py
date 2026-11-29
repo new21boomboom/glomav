@@ -6,6 +6,11 @@ from collections import defaultdict
 from . import store
 from .timing import CN
 
+WINDOW_INTRO=re.compile(r'^窗口：\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\s+至\s+\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})。\s*')
+
+def remove_window_intro(summary):
+    return WINDOW_INTRO.sub('',summary,count=1) if isinstance(summary,str) else summary
+
 
 def event_time(value):
     try:
@@ -102,6 +107,6 @@ def summary_view(db,when=None,lang='zh',timezone=CN):
         referenced={e['id']:e for e in snap.get('events',[]) if e.get('id') in refs}
         if refs and (set(referenced)!=refs or any(not known_at(event,when) or event_time(event['stamp'])<cutoff for event in referenced.values())):continue
         if current and (not refs or not refs<=included):continue
-        base.update(status='ready',summary=narrative['news_summary'],summary_directions=narrative.get('news_summary_directions',[]),events=[e for e in snap['events'] if e['id'] in refs],considered_count=len(included),pending_count=len({e['id'] for e in current}-included),window_start=snap['news_window_start'],window_end=snap.get('news_window_end',snap.get('news_as_of')),report_id=row['id'],stamp=row['stamp'])
+        base.update(status='ready',summary=remove_window_intro(narrative['news_summary']),summary_directions=narrative.get('news_summary_directions',[]),events=[e for e in snap['events'] if e['id'] in refs],considered_count=len(included),pending_count=len({e['id'] for e in current}-included),window_start=snap['news_window_start'],window_end=snap.get('news_window_end',snap.get('news_as_of')),report_id=row['id'],stamp=row['stamp'])
         break
     return base

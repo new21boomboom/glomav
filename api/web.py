@@ -51,6 +51,8 @@ def report_payload(row, db=None, lang='zh'):
     if not row:
         return None
     narrative=json.loads(row['narrative'])
+    if 'news_summary' in narrative:
+        narrative['news_summary']=news.remove_window_intro(narrative['news_summary'])
     return {'id': row['id'], 'stamp': row['stamp'], 'mode': row['mode'],
             'snapshot': json.loads(row['snapshot']), 'narrative': narrative}
 

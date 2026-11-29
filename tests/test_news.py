@@ -121,11 +121,12 @@ class NewsTests(unittest.TestCase):
     def test_summary_uses_rolling_window_snapshot_and_new_news_waits_for_next_run(self):
         first=self.event('央行公告','2026-11-28T06:00:00+00:00',kind='official',source='央行')
         with store.session() as db:rows=news.window_events(db,self.when)
-        narrative={'news_summary':'央行发布公告，政策影响待确认。','news_refs':[first],'market_summary':'观察政策。'}
+        narrative={'news_summary':'窗口：2026-11-28T17:31:43+00:00 至 2026-11-29T17:31:43+00:00。央行发布公告，政策影响待确认。','news_refs':[first],'market_summary':'观察政策。'}
         snap=self.snap(rows);rid=self.save_report(snap,narrative)
         self.event('后续市场新闻','2026-11-28T07:30:00+00:00')
         with store.session() as db:result=news.summary_view(db,self.when)
         self.assertEqual(result['report_id'],rid);self.assertEqual(result['pending_count'],1)
+        self.assertEqual(result['summary'],'央行发布公告，政策影响待确认。')
         self.assertEqual(result['window_start'],snap['news_window_start'])
         self.assertEqual([e['id'] for e in result['events']],[first])
         with store.session() as db:tomorrow=news.summary_view(db,self.when+dt.timedelta(days=1))
@@ -133,7 +134,7 @@ class NewsTests(unittest.TestCase):
         with TestClient(app) as client,patch('api.engine.model_call',side_effect=AssertionError('GET must not call AI')):
             response=client.get('/api/reports/'+str(rid))
             self.assertEqual(response.status_code,200)
-            self.assertEqual(response.json()['narrative']['news_summary'],narrative['news_summary'])
+            self.assertEqual(response.json()['narrative']['news_summary'],'央行发布公告，政策影响待确认。')
             self.assertEqual(response.json()['snapshot']['today_event_ids'],[first])
             self.assertEqual(response.json()['snapshot']['news_window_event_ids'],[first])
             latest=client.get('/api/reports').json()['latest_ai']
