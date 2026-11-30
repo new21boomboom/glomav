@@ -244,13 +244,13 @@ class AdminTests(unittest.TestCase):
 
     def test_default_english_prompt_migrates_but_custom_prompt_is_preserved(self):
         with store.session() as db:
+            for old_prompt in (runtime.LEGACY_DEFAULT_RESEARCH_EN,runtime.PREVIOUS_DEFAULT_RESEARCH_EN):
+                config=runtime.read(db)
+                config.setdefault('prompts',{})['research_en']=old_prompt
+                runtime.write(db,config)
+                runtime.ensure_prompts(db)
+                self.assertEqual(runtime.read(db)['prompts']['research_en'],runtime.DEFAULT_RESEARCH_EN)
             config=runtime.read(db)
-            config.setdefault('prompts',{})['research_en']=runtime.LEGACY_DEFAULT_RESEARCH_EN
-            runtime.write(db,config)
-            runtime.ensure_prompts(db)
-            upgraded=runtime.read(db)
-            self.assertEqual(upgraded['prompts']['research_en'],runtime.DEFAULT_RESEARCH_EN)
-            config=upgraded
             config['prompts']['research_en']='Keep my custom English instructions.'
             runtime.write(db,config)
             runtime.ensure_prompts(db)
@@ -260,13 +260,13 @@ class AdminTests(unittest.TestCase):
         with store.session() as db:
             config=runtime.read(db)
             config.setdefault('prompts',{})['research_zh']='市场总结不超过1000个字符。自定义规则。'
-            config['prompts']['research_en']='Summary limit: 1000 characters. Keep my other instructions.'
+            config['prompts']['research_en']='Summary limit: 499 characters. Keep my other instructions.'
             old_revision=config.get('analysis_revision')
             runtime.write(db,config)
             runtime.ensure_prompts(db)
             upgraded=runtime.read(db)
         self.assertEqual(upgraded['prompts']['research_zh'],'市场总结不超过499个字符。自定义规则。')
-        self.assertEqual(upgraded['prompts']['research_en'],'Summary limit: 499 characters. Keep my other instructions.')
+        self.assertEqual(upgraded['prompts']['research_en'],'Final displayed summary limit: 1000 characters including the rates context. Keep my other instructions.')
         self.assertNotEqual(upgraded.get('analysis_revision'),old_revision)
 
     def test_root_model_url_and_dynamic_prompt_are_used(self):

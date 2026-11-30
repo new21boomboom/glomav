@@ -4,11 +4,12 @@ from api.engine import RULE_VERSION, calculate, effective_signature, threshold
 
 
 class RuleTests(unittest.TestCase):
-    def test_market_summary_character_limit_is_500(self):
+    def test_market_summary_limits_by_language(self):
         from api import runtime
         self.assertEqual(runtime.MARKET_SUMMARY_LIMIT,499)
         self.assertIn('市场总结不超过499个字符',runtime.DEFAULT_RESEARCH_ZH)
-        self.assertIn('Summary limit: 499 characters',runtime.DEFAULT_RESEARCH_EN)
+        self.assertEqual(runtime.EN_MARKET_SUMMARY_LIMIT,1000)
+        self.assertIn('1000-character limit including the rates context',runtime.DEFAULT_RESEARCH_EN)
 
     def test_language_analysis_failures_are_isolated(self):
         from unittest.mock import patch
@@ -36,16 +37,20 @@ class RuleTests(unittest.TestCase):
             'fed_hike_prob':{'value':96.9,'previous':97.4,'published':'2026-12-16','previous_period':'2026-11-26'},
             'fed_cut_prob':{'value':1.4,'previous':1.2,'published':'2026-12-16','previous_period':'2026-11-26'},
         }}]}
-        summary='震'*991+'股票市场走势分化。'
-        self.assertEqual(len(summary),1000)
+        summary='股票市场走势分化。'
         result=policy_market_summary(snap,summary)
-        self.assertIn('美国10年期实际利率1.80%（较11月27日下降0.05个百分点）',result)
-        self.assertIn('12月16日会议市场隐含加息概率96.9%（较11月26日下降0.5个百分点）',result)
-        self.assertIn('降息概率1.4%（较11月26日上升0.2个百分点）',result)
-        self.assertTrue(result.endswith(summary))
+        prefix='美国10年期实际利率1.80%（较11月27日降0.05个百分点），美联储12月16日会议市场隐含概率为加息96.9%（较前值降0.5个百分点）、降息1.4%（较前值升0.2个百分点）。'
+        self.assertEqual(result,prefix+summary)
+        self.assertEqual(result.count('12月16日'),1)
+        snap['sectors'].append({'id':'cn_rates','real_rate_assessment':{
+            'value':0.40,'change_since_previous_release':-0.30}})
+        result=policy_market_summary(snap,summary)
+        self.assertEqual(result,prefix+summary)
+        self.assertEqual(result.count('。'),2)
+        self.assertEqual(policy_market_summary({'sectors':snap['sectors'][1:]},summary),summary)
 
-    def test_china_real_rate_proxy_uses_cpi_release_dates_and_labels_estimate(self):
-        from api.engine import china_real_rate_proxy, policy_market_summary
+    def test_china_real_rate_proxy_uses_cpi_release_dates(self):
+        from api.engine import china_real_rate_proxy
         yields=[
             {'period':'2026-09-10','value':1.8},
             {'period':'2026-10-10','value':1.7},
@@ -61,10 +66,6 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(estimate['at_cpi_release'],0.4)
         self.assertEqual(estimate['previous_release_proxy'],0.7)
         self.assertEqual(estimate['change_since_previous_release'],-0.3)
-        snap={'sectors':[{'id':'cn_rates','real_rate_assessment':estimate,'evidence':{} }]}
-        result=policy_market_summary(snap,'市场方向分化。')
-        self.assertIn('滞后事后实际利率估算为0.40%',result)
-        self.assertIn('不等同于市场通胀预期或前瞻实际利率',result)
 
     def test_china_real_rate_proxy_requires_release_timestamps(self):
         from api.engine import china_real_rate_proxy
@@ -112,7 +113,7 @@ class RuleTests(unittest.TestCase):
             model_call(snapshot)
         sent=json.loads(request.call_args.kwargs['json']['messages'][1]['content'])
         self.assertEqual(sent['us_policy_expectations'][0],{'type':'加息','meeting_date':'2026-12-16','as_of':'2026-11-27','probability_pct':96.9,'previous_pct':97.4,'previous_as_of':'2026-11-26'})
-        self.assertIn('实际利率',request.call_args.kwargs['json']['messages'][0]['content'])
+        self.assertIn('也不写中国实际利率',request.call_args.kwargs['json']['messages'][0]['content'])
 
     def test_requires_two_confirming_observations(self):
         points = self.values([100] * 21 + [101, 102])
@@ -144,6 +145,22 @@ class RuleTests(unittest.TestCase):
     def test_price_series_requires_sufficient_history(self):
         self.assertIsNone(calculate(self.values([100] * 20), 20))
 
+    def test_live_quote_replaces_same_day_daily_bar_and_can_append_current_day(self):
+        from api.engine import merge_live_bar
+        history=[{'id':i,'period':f'2026-11-{i+1:02d}','value':100.0,'amount':1_000_000} for i in range(1,22)]
+        updated,live=merge_live_bar(history,{'period':'2026-11-23','value':103.0,'amount':2_000_000,'source':'feed'})
+        self.assertEqual(len(updated),len(history)+1)
+        self.assertEqual(updated[-1]['value'],103.0)
+        self.assertTrue(live['live'])
+        same,live=merge_live_bar(updated,{'period':'2026-11-23','value':104.0,'amount':None})
+        self.assertEqual(len(same),len(updated))
+        self.assertEqual((same[-1]['value'],same[-1]['amount']),(104.0,None))
+        state=calculate(same,20,volume=True)
+        self.assertIsNone(state['volume_ok'])
+        self.assertEqual(state['side'],0)  # one intraday close is not two-period confirmation
+        confirmed,_=merge_live_bar(same,{'period':'2026-11-24','value':105.0,'amount':None})
+        self.assertEqual(calculate(confirmed,20,volume=True)['side'],1)
+
     def test_market_groups_put_stock_markets_first_and_macro_last(self):
         from api.catalog import MARKET_GROUP_ORDER, SERIES
         groups=set(item.group for item in SERIES.values())
@@ -152,34 +169,10 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(ranks,sorted(ranks))
         self.assertLess(ranks.index(MARKET_GROUP_ORDER.index('全球股市')),ranks.index(MARKET_GROUP_ORDER.index('利率')))
         self.assertEqual(MARKET_GROUP_ORDER[ranks[-1]],'宏观')
-        self.assertEqual(SERIES['kospi'].source,'Naver Finance')
+        self.assertEqual(SERIES['kospi'].source,'Yahoo Finance · 指数')
         self.assertEqual(SERIES['silver'].group,'贵金属')
         self.assertEqual({SERIES[key].group for key in ('hkfund','hktech','hsi')},{'中国股市'})
         self.assertEqual({SERIES[key].group for key in ('jp','EWJ','eu','VGK','kospi','taiwan')},{'全球股市'})
-
-    def test_kospi_feed_parses_daily_close_and_rejects_bad_schema(self):
-        import datetime as dt
-        from unittest.mock import patch
-        from api import feeds
-
-        records=[['날짜','시가','고가','저가','종가','거래량']]
-        day=dt.date.today()-dt.timedelta(days=100)
-        while len(records)<62:
-            if day.weekday()<5:records.append([day.strftime('%Y%m%d'),1,2,1,7000+len(records),100])
-            day+=dt.timedelta(days=1)
-        class Response:
-            content=str(records).encode('utf-8')
-            url='https://api.finance.naver.com/siseJson.naver'
-        with patch.object(feeds,'get',return_value=Response()):
-            rows,_=feeds.korea_index()
-        self.assertEqual(len(rows),61)
-        self.assertEqual(rows[-1][0],'kospi')
-        self.assertEqual(rows[-1][2],7061.0)
-
-        class Invalid(Response):
-            content="[['Date','Open','High','Low','Close'],['20261128',1,2,1,7000]]".encode()
-        with patch.object(feeds,'get',return_value=Invalid()):
-            with self.assertRaises(ValueError):feeds.korea_index()
 
     def test_event_title_translation_requires_complete_chinese_results(self):
         import json,os
@@ -226,7 +219,7 @@ class RuleTests(unittest.TestCase):
         from api import feeds
 
         values = {
-            'CUSR0000SA0': [('2025', 'M10', '200'), ('2026', 'M10', '210')],
+            'CUSR0000SA0': [('2025', 'M10', '200'), ('2026', 'M09', '200'), ('2026', 'M10', '210')],
             'CUSR0000SA0L1E': [('2025', 'M10', '300'), ('2026', 'M09', '305'), ('2026', 'M10', '306')],
             'CES0000000001': [('2026', 'M09', '1000'), ('2026', 'M10', '1002')],
             'LNS14000000': [('2026', 'M10', '4.1')],
@@ -244,6 +237,7 @@ class RuleTests(unittest.TestCase):
         derived = {(key, period): value for key, period, value, *_ in rows}
         self.assertAlmostEqual(derived[('uscpi_yoy', '2026-10')], 5.0)
         self.assertAlmostEqual(derived[('uscore_yoy', '2026-10')], 2.0)
+        self.assertAlmostEqual(derived[('uscpi_mom', '2026-10')], 5.0)
         self.assertEqual(derived[('jobs_delta', '2026-10')], 2.0)
         self.assertEqual(derived[('wages_mom', '2026-10')], .4)
         self.assertEqual(derived[('uscore_mom', '2026-10')], .3279)
@@ -335,9 +329,12 @@ class RuleTests(unittest.TestCase):
             self.assertIn('499',request.call_args.kwargs['json']['messages'][0]['content'])
             answer['market_summary'] = '震' * 498 + '。'
             self.assertEqual(model_call(snapshot)['market_summary'], answer['market_summary'])
-            answer['market_summary'] += '。'
-            with self.assertRaisesRegex(ValueError, 'market summary invalid'):
-                model_call(snapshot)
+            first_sentence='市场仍待确认。'
+            answer['market_summary'] = first_sentence + '震' * 500 + '。'
+            request.reset_mock()
+            self.assertEqual(model_call(snapshot)['market_summary'],first_sentence)
+            self.assertEqual(request.call_count,2)
+            self.assertIn('上次 market_summary',request.call_args.kwargs['json']['messages'][0]['content'])
             answer['market_summary'] = '市场仍待确认。'
         answer['sectors'][0]['refs'] = [999]
         with patch.dict(os.environ, config), patch('api.engine.requests.post', return_value=result):
@@ -348,6 +345,46 @@ class RuleTests(unittest.TestCase):
         with patch.dict(os.environ, config), patch('api.engine.requests.post', return_value=result):
             with self.assertRaises(ValueError):
                 model_call(snapshot)
+
+    def test_english_summary_budget_includes_rates_and_preserves_annotations(self):
+        import json
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from api import engine, runtime
+
+        row={'id': 23, 'name':'Real yield', 'value':1.8, 'previous':1.85,
+             'previous_period':'2026-11-27', 'period':'2026-11-30'}
+        snap={'version':RULE_VERSION,'lang':'en','events':[], 'sectors':[
+            {'id':'rates','name':'Rates','frames':{},'evidence':{'real10':row}},
+        ]}
+        prefix=engine.policy_market_summary(snap,'')
+        budget=runtime.EN_MARKET_SUMMARY_LIMIT-len(prefix)
+        opening='Equities remain under pressure.'
+        answer={'market_summary':opening+' '+('x'*(budget-len(opening)-2))+'.',
+                'market_summary_directions':[{'quote':'under pressure','direction':'down'}],
+                'sectors':[{'id':'rates','thesis':'Real yields edged lower.','counter':'One reading is not a trend.',
+                            'action':'Watch the next release.','refs':[23]}]}
+        def respond(*args,**kwargs):
+            return SimpleNamespace(ok=True,is_redirect=False,raise_for_status=lambda:None,
+                json=lambda:{'choices':[{'message':{'content':json.dumps(answer)}}]})
+        with patch('api.engine.runtime.read',return_value={}), patch('api.engine.runtime.model',return_value={
+                'base_url':'https://model.example/v1','model':'test-model','api_key':'test'}), \
+                patch('api.engine.requests.post',side_effect=respond) as request:
+            output=engine.model_call(snap)
+            self.assertEqual(request.call_count,1)
+            self.assertEqual(len(output['market_summary']),1000)
+            prompt=request.call_args.kwargs['json']['messages'][0]['content']
+            self.assertIn('1000 characters including',prompt)
+            self.assertIn(f'maximum {budget} characters',prompt)
+            request.reset_mock()
+            answer['market_summary']='U.S. equities remain under pressure. '+('x'*1000)+'.'
+            output=engine.model_call(snap)
+            self.assertEqual(request.call_count,2)
+            self.assertIn('Your previous market_summary',request.call_args.kwargs['json']['messages'][0]['content'])
+            self.assertEqual(output['market_summary'], prefix + 'U.S. equities remain under pressure.')
+            mark,=output['market_summary_directions']
+            self.assertEqual(output['market_summary'][mark['start']:mark['end']], 'under pressure')
+            self.assertEqual(output['rates']['refs'],[23])
 
     def test_ai_retries_once_with_allowed_reference_ids(self):
         import json

@@ -79,6 +79,20 @@ def translated_forecasts(db, report_id, lang):
     return items
 
 
+def market_quotes(db):
+    quotes = {row['series']:dict(row) for row in db.execute('SELECT * FROM quotes')}
+    for key in ('btc','eth'):
+        bars = store.history(db,key+'_5m',1)
+        if not bars:
+            continue
+        bar=bars[-1]
+        baseline=store.history(db,key,3)
+        previous=next((r['value'] for r in reversed(baseline) if r['period']<bar['period'][:10]),None)
+        quotes[key]={'series':key,'value':bar['value'],'previous_close':previous,'stamp':bar['period'],
+                     'session_date':bar['period'][:10],'source':'Kraken','url':bar['url'],'seen':bar['seen']}
+    return quotes
+
+
 @app.get('/api/overview')
 def overview(lang: str = Query(default='zh', pattern='^(zh|en)$'), tz: str | None = None):
     local_zone=viewer_timezone(tz)
@@ -88,12 +102,13 @@ def overview(lang: str = Query(default='zh', pattern='^(zh|en)$'), tz: str | Non
         check = db.execute('SELECT * FROM checks WHERE lang=? ORDER BY id DESC LIMIT 1',(lang,)).fetchone()
         snap = snapshot(db,lang)
         tickers = []
+        quotes = market_quotes(db)
         config=runtime.read(db); definitions=registry(db,config)
         ticker_keys=config.get('tickers',runtime.DEFAULT_TICKERS)
         for key in ticker_keys:
             if key not in definitions:continue
             rows = store.history(db, key, 20)
-            tickers.append({'key': key, **asdict(definitions[key]), 'points': rows,
+            tickers.append({'key': key, **asdict(definitions[key]), 'points': rows, 'quote': quotes.get(key),
                             'fresh':fresh(definitions[key],rows[-1]) if rows else False,
                             'clock':clock(definitions[key].market)})
         events = recent_events(db,timezone=local_zone)
@@ -111,10 +126,10 @@ def overview(lang: str = Query(default='zh', pattern='^(zh|en)$'), tz: str | Non
             translated_snapshot(db,ai_payload['snapshot'],lang)
             ai_payload['ai_forecasts']=translated_forecasts(db,ai_payload['id'],lang)
         compare={}
-        for key in ('sp500','vix','hy_oas','real10','dollar'):
+        for key in ('sp500','vix','hy_oas','real10','dxy'):
             if key not in definitions:continue
             rows=store.history(db,key,2);series=definitions[key]
-            compare[key]={'key':key,**asdict(series),'points':rows,
+            compare[key]={'key':key,**asdict(series),'points':rows,'quote':quotes.get(key),'clock':clock(series.market),
                           'fresh':fresh(series,rows[-1]) if rows else False}
         if lang=='en':
             translated_snapshot(db,{'events':events},lang)
@@ -132,11 +147,12 @@ def overview(lang: str = Query(default='zh', pattern='^(zh|en)$'), tz: str | Non
 def market(lang: str = Query(default='zh', pattern='^(zh|en)$')):
     result = []
     with store.session() as db:
+        quotes = market_quotes(db)
         for key, series in registry(db).items():
             points = store.history(db, key, 60)
             if series.source == 'Alpaca IEX' and not points and not runtime.secret('alpaca_key'):
                 continue
-            result.append({'key': key, **asdict(series), 'points': points,
+            result.append({'key': key, **asdict(series), 'points': points, 'quote': quotes.get(key),
                            'fresh': fresh(series, points[-1]) if points else False,
                            'clock': clock(series.market)})
     return {'series': result}

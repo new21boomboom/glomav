@@ -32,6 +32,11 @@ class DataTests(unittest.TestCase):
         result=research.excerpt(f'<article><script>ignore me</script><p>{text}</p></article>')
         self.assertEqual(result,text.strip())
 
+    def test_stats_gov_reads_article_in_nested_editor_container(self):
+        main_text='本月制造业采购经理指数较上月回升，生产指数和新订单指数均有改善。' * 4
+        html=f'<main><p>{"网站导航" * 50}</p><div class="detail-text-content"><div class="txt-content">\n<p><div class="trs_editor_view trs_word"><p>{main_text}</p></div></p></div></div></main>'
+        self.assertEqual(research.excerpt(html,'www.stats.gov.cn'),main_text)
+
 
 class ArchiveTests(unittest.TestCase):
     def setUp(self):

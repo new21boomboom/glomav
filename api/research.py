@@ -26,14 +26,18 @@ def allowed(url):
                 and parsed.path.startswith(prefix) and not parsed.query and len(url)<=600)
 
 
-def excerpt(content):
+def excerpt(content, host=None):
     soup = BeautifulSoup(content, 'html.parser')
-    body = soup.select_one('#article, #zoom, .ECB-content, .TRS_Editor, article, #main-content, main, [role=main]')
+    body = None
+    if host == 'www.stats.gov.cn':
+        body = soup.select_one('.detail-text-content .txt-content, .xilan_con .trs_editor_view')
+    if body is None:
+        body = soup.select_one('#article, #zoom, .ECB-content, .TRS_Editor, article, #main-content, main, [role=main]')
     if not body:
         return ''
     for node in body.select('script, style, header, footer, nav, aside, form, .breadcrumb, [hidden], [aria-hidden=true]'):
         node.decompose()
-    paras = [' '.join(p.stripped_strings) for p in body.select('p, li')]
+    paras = [' '.join(node.stripped_strings) for node in body.select('p, li') if not node.find(('p', 'li'))]
     text = ' '.join(p for p in paras if len(p.strip())>30)
     return re.sub(r'\s+', ' ', text).strip()[:1800] if len(text)>=100 else ''
 
@@ -53,7 +57,7 @@ def read(url):
                     data.extend(chunk)
                     if len(data)>800_000 or time.monotonic()>deadline:
                         return ''
-        return excerpt(bytes(data))
+        return excerpt(bytes(data), urlsplit(url).hostname)
     except (requests.RequestException, ValueError):
         return ''
 

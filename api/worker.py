@@ -4,6 +4,7 @@ from urllib.parse import urlsplit
 import requests
 from . import feeds, store, runtime, custom, macro
 from .timing import CN, clock
+from .catalog import SERIES, SINA_CHINA_INDEXES, SINA_DOMESTIC_FUTURES, SINA_OIL_FUTURES, SPOT_METAL_SYMBOLS, YAHOO_QUOTE_CODES
 
 log=logging.getLogger('finboard')
 @dataclass(frozen=True)
@@ -19,11 +20,13 @@ def tasks(config=None):
     config=runtime.read() if config is None else config
     builtins = [
         Task('bao','BaoStock · 中国指数',60,feeds.bao),
-        Task('korea','Naver · 韩国 KOSPI 指数',60,feeds.korea_index),
-        Task('taiwan','TWSE · 台湾加权指数',720,feeds.taiwan_index),
-        Task('silver','SHFE · 白银主力合约',720,feeds.shfe_silver),
-        Task('gold_futures','SHFE · 黄金主力合约',5,feeds.shfe_gold),
-        Task('fred','FRED · 美元、VIX 与信用',60,feeds.fred),
+        Task('index_hstech','东方财富 · 恒生科技指数',5,feeds.hang_seng_tech),
+        Task('silver','Sina Finance · 白银主力合约结算',60,lambda:feeds.sina_domestic_futures_history('silver')),
+        Task('gold_futures','Sina Finance · 黄金主力合约日线',60,lambda:feeds.sina_domestic_futures_history('au_main')),
+        Task('fred','FRED · 广义美元、信用与 AI 指数',60,feeds.fred),
+        Task('vix_history','Cboe · VIX 日线',60,feeds.cboe_vix_history),
+        Task('dxy_history','Sina Finance · DXY 日线',60,feeds.sina_dxy_history),
+        Task('quote_dxy','Sina Finance · DXY 报价',5,feeds.sina_dxy_quote),
         Task('nominal','美国财政部 · 名义收益率',60,lambda:feeds.treasury(False)),
         Task('real','美国财政部 · 实际收益率',60,lambda:feeds.treasury(True)),
         Task('fed_mpt','亚特兰大联储 · 会议加降息概率',60,feeds.fed_probabilities),
@@ -59,7 +62,34 @@ def tasks(config=None):
         Task('google_news','Google 新闻 RSS · 英文与中文',15,feeds.google_news),
     ]
 
-    builtins.extend(Task('index_'+key,'指数 · '+item[1],5,lambda key=key:feeds.market_index(key)) for key,item in feeds.INDEX_QUOTES.items())
+    existing_task_keys={'kospi':'korea','taiwan':'taiwan'}
+    builtins.extend(
+        Task(existing_task_keys.get(key,'index_'+key),'Yahoo Finance · '+name,5,lambda key=key:feeds.market_index(key))
+        for key,(_,name,_,_) in feeds.INDEX_QUOTES.items()
+    )
+    builtins.extend(Task('quote_'+key,'Yahoo Finance · '+SERIES[key].name+' · 报价',5,
+                         lambda key=key:feeds.yahoo_quote(key)) for key in YAHOO_QUOTE_CODES
+                    if key not in SINA_CHINA_INDEXES and key not in ('kospi', 'taiwan'))
+    builtins.append(Task('quote_kospi', 'Naver Finance · KOSPI · 实时报价', 5, feeds.kospi_quote))
+    builtins.append(Task('quote_taiwan', 'TWSE · 台湾加权指数 · 实时报价', 5, feeds.taiwan_quote))
+    for key in SINA_CHINA_INDEXES:
+        builtins.append(Task('quote_' + key, 'Sina Finance · ' + SERIES[key].name + ' · 报价', 5,
+                             lambda key=key: feeds.sina_index_quote(key)))
+    for key in SINA_DOMESTIC_FUTURES:
+        builtins.append(Task('quote_' + key, 'Sina Finance · ' + SERIES[key].name + ' · 报价', 5,
+                             lambda key=key: feeds.sina_domestic_futures_quote(key)))
+    for key, (symbol, _) in SINA_OIL_FUTURES.items():
+        name = 'Sina Finance · ' + SERIES[key].name
+        builtins.append(Task('quote_' + key, name + ' · 报价', 5,
+                             lambda key=key: feeds.sina_oil_quote(key)))
+        builtins.append(Task('oil_history_' + key, name + ' · 日线', 60,
+                             lambda key=key, symbol=symbol: feeds.sina_global_history(key, symbol)))
+    for key in SPOT_METAL_SYMBOLS:
+        name = 'Sina Finance · ' + SERIES[key].name
+        builtins.append(Task('quote_' + key, name + ' · 报价', 5,
+                             lambda key=key: feeds.spot_metal_quote(key)))
+        builtins.append(Task('spot_history_' + key, name + ' · 日线', 60,
+                             lambda key=key: feeds.spot_metal_history(key)))
     result=[]
     for task in builtins:
         options=config.get('sources',{}).get(task.key,{})
@@ -80,6 +110,13 @@ def failure(task,exc):
 
 def run_task(task,backfill):
     try:
+        if task.key.startswith('quote_'):
+            quote=task.fetch()
+            with store.session() as db:
+                store.put_quote(db,*quote)
+                db.execute('INSERT OR REPLACE INTO jobs(name,checked,success,error,failures) VALUES(?,?,?,NULL,0)',
+                           (task.key,store.now(),store.now()))
+            return
         rows,events=feeds.china_macro(True) if task.key=='nbs' and backfill else task.fetch()
         if (task.key in REQUIRED_DATA or task.key.startswith(('custom_','index_')) or task.key=='gold_futures') and not rows:raise ValueError('empty market data')
         with store.session() as db:

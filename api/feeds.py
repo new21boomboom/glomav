@@ -1,13 +1,15 @@
 from . import runtime
 """Fetchers return validated observations/events before opening a DB transaction."""
-import ast, datetime as dt, email.utils, io, json, os, re, subprocess, sys, time, unicodedata
+import csv, datetime as dt, email.utils, io, json, math, os, re, subprocess, sys, time, unicodedata
 import xml.etree.ElementTree as ET
 from itertools import islice
-from urllib.parse import urljoin,urlparse
+from urllib.parse import quote,urljoin,urlparse
+from zoneinfo import ZoneInfo
 import requests, xlrd, openpyxl
 from bs4 import BeautifulSoup
 from icalendar import Calendar
-from .catalog import BAO, INDEX_QUOTES
+from .catalog import (INDEX_QUOTES, SINA_CHINA_INDEXES, SINA_DOMESTIC_FUTURES,
+                      SINA_OIL_FUTURES, SPOT_METAL_SYMBOLS, YAHOO_QUOTE_CODES)
 from .store import UTC
 from .timing import CN,NY,clock
 
@@ -38,15 +40,16 @@ def bao():
     r=subprocess.run([sys.executable,'-m','api.bao'],capture_output=True,text=True,check=True,timeout=85)
     return json.loads(r.stdout.split('FINBOARD_JSON\n')[-1]),[]
 
+def yahoo_chart(symbol, history_range, interval):
+    url='https://query1.finance.yahoo.com/v8/finance/chart/'+quote(symbol,safe='')
+    data=get(url,params={'range':history_range,'interval':interval},headers={'User-Agent':'Mozilla/5.0'}).json()
+    return data['chart']['result'][0]
+
+
 def market_index(key):
-    from zoneinfo import ZoneInfo
-    from urllib.parse import quote
-    import math
-    if key=='hstech':return hang_seng_tech()
     symbol=INDEX_QUOTES[key][0]
     url='https://query1.finance.yahoo.com/v8/finance/chart/'+quote(symbol,safe='')
-    data=get(url,params={'range':'1y','interval':'1d'},headers={'User-Agent':'Mozilla/5.0'}).json()
-    result=data['chart']['result'][0];meta=result['meta']
+    result=yahoo_chart(symbol,'1y','1d');meta=result['meta']
     if meta.get('symbol')!=symbol or meta.get('instrumentType')!='INDEX':
         raise ValueError('Expected the requested market index')
     stamps=result.get('timestamp',[]);values=result['indicators']['quote'][0]['close']
@@ -59,6 +62,210 @@ def market_index(key):
         rows.append(obs(key,day,value,url))
     if len(rows)<61:raise ValueError('Index history incomplete')
     return rows,[]
+
+def positive_price(value):
+    if isinstance(value,bool) or value is None:
+        raise ValueError('Invalid quote price')
+    price=float(value)
+    if not math.isfinite(price) or price<=0:
+        raise ValueError('Invalid quote price')
+    return price
+
+
+def quote_stamp(stamp):
+    if stamp.tzinfo is None or not dt.datetime(2000,1,1,tzinfo=UTC)<=stamp<=dt.datetime.now(UTC)+dt.timedelta(minutes=2):
+        raise ValueError('Invalid upstream quote timestamp')
+    return stamp.astimezone(UTC).isoformat(timespec='seconds')
+
+
+def kospi_quote():
+    url = 'https://m.stock.naver.com/api/index/KOSPI/basic'
+    data = get(url, headers={'User-Agent': 'Mozilla/5.0', 'Referer': 'https://m.stock.naver.com/'}).json()
+    market = data.get('stockExchangeType') or {}
+    if data.get('itemCode') != 'KOSPI' or market.get('zoneId') != 'Asia/Seoul':
+        raise ValueError('Unexpected Naver index instrument')
+    price = positive_price(str(data.get('closePrice', '')).replace(',', ''))
+    change = float(str(data.get('compareToPreviousClosePrice', '')).replace(',', ''))
+    if not math.isfinite(change):
+        raise ValueError('Invalid Naver index change')
+    stamp = dt.datetime.fromisoformat(data['localTradedAt'])
+    return ('kospi', price, positive_price(price - change), quote_stamp(stamp),
+            stamp.astimezone(ZoneInfo('Asia/Seoul')).date().isoformat(), 'Naver Finance',
+            'https://m.stock.naver.com/domestic/index/KOSPI/total')
+
+
+def taiwan_quote():
+    url = 'https://mis.twse.com.tw/stock/api/getStockInfo.jsp'
+    data = get(url, params={'ex_ch': 'tse_t00.tw', 'json': '1', 'delay': '0'},
+               headers={'User-Agent': 'Mozilla/5.0', 'Referer': 'https://mis.twse.com.tw/stock/index.jsp'}).json()
+    quotes = data.get('msgArray') or []
+    item = next((row for row in quotes if row.get('ch') == 't00.tw'), None)
+    if data.get('rtcode') != '0000' or not item or item.get('n') != '發行量加權股價指數':
+        raise ValueError('Unexpected TWSE index response')
+    stamp = dt.datetime.fromtimestamp(int(item['tlong']) / 1000, UTC)
+    session_date = stamp.astimezone(ZoneInfo('Asia/Taipei')).date()
+    if item.get('d') != session_date.strftime('%Y%m%d'):
+        raise ValueError('TWSE quote date mismatch')
+    return ('taiwan', positive_price(item['z']), positive_price(item['y']), quote_stamp(stamp),
+            session_date.isoformat(), '台湾证券交易所',
+            'https://mis.twse.com.tw/stock/index.jsp')
+
+
+def yahoo_quote(key):
+    symbol, instrument_type=YAHOO_QUOTE_CODES[key]
+    meta=yahoo_chart(symbol,'1d','1m')['meta']
+    if meta.get('symbol')!=symbol or meta.get('instrumentType')!=instrument_type:
+        raise ValueError('Unexpected Yahoo quote instrument')
+    stamp=dt.datetime.fromtimestamp(meta['regularMarketTime'],UTC)
+    session_date=stamp.astimezone(ZoneInfo(meta['exchangeTimezoneName'])).date().isoformat()
+    previous=meta.get('previousClose') or meta.get('chartPreviousClose')
+    return (key,positive_price(meta['regularMarketPrice']),positive_price(previous) if previous is not None else None,
+            quote_stamp(stamp),session_date,'Yahoo Finance','https://finance.yahoo.com/quote/'+quote(symbol,safe='')+'/')
+
+
+SINA_MARKET_HEADERS = {'Referer': 'https://finance.sina.com.cn/', 'User-Agent': 'Mozilla/5.0'}
+
+
+def sina_quote_fields(symbol):
+    url = 'https://hq.sinajs.cn/?list=' + symbol
+    response = get(url, headers=SINA_MARKET_HEADERS).content.decode('gb18030')
+    match = re.search(r'var hq_str_' + re.escape(symbol) + r'="([^"\r\n]+)";', response)
+    if not match:
+        raise ValueError(f'Missing Sina quote for {symbol}')
+    return match[1].split(',')
+
+
+def sina_quote_row(key, price, previous, date, time, url):
+    stamp = dt.datetime.fromisoformat(date.replace('/', '-') + 'T' + time).replace(tzinfo=CN)
+    return (key, positive_price(price), positive_price(previous), quote_stamp(stamp),
+            stamp.date().isoformat(), 'Sina Finance', url)
+
+
+def spot_metal_quote(key):
+    symbol = SPOT_METAL_SYMBOLS[key]
+    fields = sina_quote_fields('hf_' + symbol)
+    label = '伦敦金' if symbol == 'XAU' else '伦敦银'
+    if len(fields) != 14 or not fields[-1].startswith(label):
+        raise ValueError('Unexpected Sina spot metal quote format')
+    return sina_quote_row(key, fields[0], fields[1], fields[12], fields[6], sina_futures_page(symbol))
+
+
+def sina_futures_page(symbol):
+    return 'https://finance.sina.com.cn/futures/quotes/' + symbol + '.shtml'
+
+
+def sina_jsonp_list(response):
+    start, end = response.find('['), response.rfind(']')
+    if start < 0 or end <= start:
+        raise ValueError('Missing Sina historical data')
+    return json.loads(response[start:end + 1])
+
+
+def daily_prices(key, bars, cutoff, url):
+    values = {}
+    for date, value, volume in bars:
+        day = dt.date.fromisoformat(date)
+        if day < cutoff:
+            values[day] = (positive_price(value), volume)
+    if len(values) < 61 or (cutoff - max(values)).days > 10:
+        raise ValueError(f'{key} history incomplete or stale')
+    return [obs(key, day, price, url, volume) for day, (price, volume) in sorted(values.items())], []
+
+
+def spot_metal_history(key):
+    return sina_global_history(key, SPOT_METAL_SYMBOLS[key])
+
+
+def sina_global_history(key, symbol):
+    now = dt.datetime.now(UTC)
+    today = now.astimezone(CN).date()
+    request_date = f'{today.year}_{today.month}_{today.day}'
+    url = ('https://stock2.finance.sina.com.cn/futures/api/jsonp.php/'
+           f'var%20_S{request_date}=/GlobalFuturesService.getGlobalFuturesDailyKLine')
+    payload = get(url, headers=SINA_MARKET_HEADERS,
+                  params={'symbol': symbol, '_': request_date, 'source': 'web'}).text
+    bars = ((item['date'], item['close'], None)
+            for item in sina_jsonp_list(payload))
+    # The feed includes a provisional daily bar for the current session.
+    return daily_prices(key, bars, now.astimezone(NY).date(), sina_futures_page(symbol))
+
+
+def sina_domestic_futures_quote(key):
+    symbol, label, _ = SINA_DOMESTIC_FUTURES[key]
+    fields = sina_quote_fields('nf_' + symbol)
+    if len(fields) < 18 or not fields[0].startswith(label) or not re.fullmatch(r'\d{6}', fields[1]):
+        raise ValueError('Unexpected Sina domestic futures quote')
+    time = ':'.join(fields[1][i:i + 2] for i in (0, 2, 4))
+    return sina_quote_row(key, fields[8], fields[10], fields[17], time, sina_futures_page(symbol))
+
+
+def sina_domestic_futures_history(key):
+    symbol, _, value_field = SINA_DOMESTIC_FUTURES[key]
+    url = ('https://stock2.finance.sina.com.cn/futures/api/jsonp.php/var%20_S=/'
+           'InnerFuturesNewService.getDailyKLine')
+    payload = get(url, headers=SINA_MARKET_HEADERS, params={'symbol': symbol}).text
+    bars = ((item['d'], item[value_field], item.get('v') if key == 'au_main' else None)
+            for item in sina_jsonp_list(payload)
+            if item.get(value_field) and float(item[value_field]) > 0)
+    now = dt.datetime.now(CN)
+    # The domestic day session ends at 15:00 local time.
+    cutoff = now.date() + dt.timedelta(days=int(now.hour >= 15))
+    return daily_prices(key, bars, cutoff, sina_futures_page(symbol))
+
+
+def sina_oil_quote(key):
+    symbol, label = SINA_OIL_FUTURES[key]
+    fields = sina_quote_fields('hf_' + symbol)
+    if len(fields) < 14 or not fields[13].startswith(label):
+        raise ValueError('Unexpected Sina oil futures quote')
+    return sina_quote_row(key, fields[0], fields[7], fields[12], fields[6], sina_futures_page(symbol))
+
+
+def sina_index_quote(key):
+    symbol, label = SINA_CHINA_INDEXES[key]
+    fields = sina_quote_fields(symbol)
+    if symbol.startswith('rt_hk'):
+        if len(fields) < 19 or fields[1] != label:
+            raise ValueError('Unexpected Sina Hong Kong index quote')
+        page = 'https://finance.sina.com.cn/realstock/company/hk' + symbol[5:] + '/nc.shtml'
+        return sina_quote_row(key, fields[6], fields[3], fields[17], fields[18], page)
+    if len(fields) < 32 or fields[0] != label:
+        raise ValueError('Unexpected Sina mainland index quote')
+    page = 'https://finance.sina.com.cn/realstock/company/' + symbol + '/nc.shtml'
+    quote = sina_quote_row(key, fields[3], fields[2], fields[30], fields[31], page)
+    amount = float(fields[9]) if fields[9] and float(fields[9]) > 0 else None
+    return (*quote, amount)
+
+
+SINA_DXY_PAGE = 'https://finance.sina.com.cn/money/forex/hq/DINIW.shtml'
+
+
+def sina_dxy_quote():
+    fields = sina_quote_fields('DINIW')
+    if len(fields) != 11 or fields[9] != '美元指数':
+        raise ValueError('Unexpected Sina dollar index quote')
+    return sina_quote_row('dxy', fields[8], fields[3], fields[10], fields[0], SINA_DXY_PAGE)
+
+
+def sina_dxy_history():
+    url = ('https://vip.stock.finance.sina.com.cn/forex/api/jsonp.php/var%20_fx=/'
+           'NewForexService.getDayKLine')
+    payload = get(url, headers=SINA_MARKET_HEADERS, params={'symbol': 'DINIW'}).text
+    match = re.search(r'var _fx=\("([^"\r\n]+)"\);', payload)
+    if not match:
+        raise ValueError('Missing Sina dollar index history')
+    fields = (line.split(',') for line in match[1].split('|'))
+    bars = ((row[0], row[4], None) for row in fields)
+    return daily_prices('dxy', bars, dt.datetime.now(NY).date(), SINA_DXY_PAGE)
+
+
+def cboe_vix_history():
+    url = 'https://cdn.cboe.com/api/global/us_indices/daily_prices/VIX_History.csv'
+    records = csv.DictReader(io.StringIO(get(url).text))
+    bars = ((dt.datetime.strptime(row['DATE'], '%m/%d/%Y').date().isoformat(), row['CLOSE'], None)
+            for row in records)
+    return daily_prices('vix', bars, dt.datetime.now(NY).date(), url)
+
 
 def hang_seng_tech():
     url='https://push2his.eastmoney.com/api/qt/stock/kline/get'
@@ -93,39 +300,6 @@ def shfe_gold():
     with ThreadPoolExecutor(max_workers=6) as pool:rows=[row for row in pool.map(fetch_day,dates) if row]
     if not rows or (len(existing)<61 and len(rows)<61):raise ValueError('SHFE gold history incomplete')
     return sorted(rows,key=lambda row:row[1]),[]
-
-def taiwan_index():
-    base='https://www.twse.com.tw/rwd/zh/afterTrading/FMTQIK'
-    current=dt.date.today().replace(day=1);months=[]
-    for offset in range(7):
-        month=(current-dt.timedelta(days=offset*28)).replace(day=1)
-        if month not in months:months.append(month)
-    rows=[]
-    for month in months:
-        payload=get(base,params={'date':month.strftime('%Y%m%d'),'response':'json'}).json()
-        if payload.get('stat')!='OK':continue
-        column=payload['fields'].index('發行量加權股價指數')
-        for record in payload['data']:
-            year,mon,day=map(int,record[0].split('/'))
-            rows.append(obs('taiwan',dt.date(year+1911,mon,day),record[column].replace(',',''),base))
-    if len(rows)<61:raise ValueError('TWSE index history incomplete')
-    return rows,[]
-
-def korea_index():
-    end=dt.date.today();start=end-dt.timedelta(days=240)
-    url='https://api.finance.naver.com/siseJson.naver'
-    response=get(url,params={'symbol':'KOSPI','requestType':'1','startTime':start.strftime('%Y%m%d'),'endTime':end.strftime('%Y%m%d'),'timeframe':'day'})
-    payload=ast.literal_eval(response.content.decode('utf-8-sig').strip())
-    if not isinstance(payload,list) or len(payload)<2 or payload[0][:5]!=['날짜','시가','고가','저가','종가']:
-        raise ValueError('Naver KOSPI response schema changed')
-    rows=[]
-    for record in payload[1:]:
-        if len(record)<5 or not record[0] or record[4] in (None,''):
-            continue
-        day=dt.datetime.strptime(str(record[0]),'%Y%m%d').date()
-        rows.append(obs('kospi',day,record[4],response.url))
-    if len(rows)<61:raise ValueError('Naver KOSPI history incomplete')
-    return rows,[]
 
 def shfe_silver():
     today=dt.date.today();rows=[]
@@ -243,7 +417,7 @@ def bls():
     values={key:{r[1]:r[2] for r in rows if r[0]==key} for key in keys.values()}
     if any(not series for series in values.values()):raise ValueError('BLS incomplete response')
     rows=[r for r in rows if r[0]!='wages']
-    for source,target in [('uscore','uscore_mom'),('wages','wages_mom')]:
+    for source,target in [('uscpi','uscpi_mom'),('uscore','uscore_mom'),('wages','wages_mom')]:
         for period,value in values[source].items():
             previous=(dt.date.fromisoformat(period+'-01')-dt.timedelta(days=1)).strftime('%Y-%m')
             if previous in values[source] and values[source][previous]>0:
@@ -262,7 +436,7 @@ def bls():
     return rows,[]
 
 def fred():
-    series={'DTWEXBGS':'dollar','VIXCLS':'vix','BAMLH0A0HYM2':'hy_oas','NASDAQNQINTEL':'nqintel','NASDAQNQROBO':'nqrobo'};rows=[]
+    series={'DTWEXBGS':'dollar','BAMLH0A0HYM2':'hy_oas','NASDAQNQINTEL':'nqintel','NASDAQNQROBO':'nqrobo'};rows=[]
     for code,key in series.items():
         u='https://fred.stlouisfed.org/graph/fredgraph.csv'
         for line in get(u,params={'id':code,'cosd':(dt.date.today()-dt.timedelta(days=180)).isoformat()}).text.splitlines()[1:]:

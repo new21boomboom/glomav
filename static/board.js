@@ -1,5 +1,5 @@
 import {heatmaps, initHeatmaps} from './heatmaps.js?v=4';
-import {lang, isEnglish, setLanguage, localizeHtml, localizeLabel} from './i18n.js?v=11';
+import {lang, isEnglish, setLanguage, localizeHtml, localizeLabel} from './i18n.js?v=15';
 
 const el = (id) => document.getElementById(id);
 const main = el('main');
@@ -66,17 +66,33 @@ function delta(points, unit, key=''){
   if(['us2','us10','real10','cn10','hy_oas'].includes(key))return {text:`${signed((a-b)*100,1)} bp`,side:Math.sign(a-b)};
   return {text:b===0?'—':`${signed((a/b-1)*100)}%`,side:Math.sign(a-b)};
 }
-function spark(points){
+function spark(points, side){
   if(points.length<2) return '';
   const values=points.map(p=>p.value), low=Math.min(...values), high=Math.max(...values);
   const path=values.map((val,i)=>`${(i*158/(values.length-1)+1).toFixed(1)},${(34-(val-low)/(high-low||1)*30).toFixed(1)}`).join(' ');
-  const direction=values.at(-1)>values.at(-2)?'up':values.at(-1)<values.at(-2)?'down':'flat';
+  const move=side ?? Math.sign(values.at(-1)-values.at(-2));
+  const direction=move>0?'up':move<0?'down':'flat';
   return `<svg viewBox="0 0 160 36" class="spark ${direction}" aria-hidden="true"><polyline points="${path}" fill="none" vector-effect="non-scaling-stroke" /></svg>`;
 }
+function cardQuote(item){
+  const quote=item.quote;
+  const last=item.points.at(-1);
+  if(!quote || (last && quote.session_date<last.period.slice(0,10))) return null;
+  const closed=item.clock?.state==='休市';
+  const fresh=Date.now()-new Date(quote.stamp).getTime()<=20*60*1000;
+  const status=closed?'最近报价':fresh?'最新报价':'报价滞后';
+  const change=quote.previous_close>0
+    ? {text:`${signed((quote.value/quote.previous_close-1)*100)}%`,side:Math.sign(quote.value-quote.previous_close)}
+    : {text:'—',side:0};
+  return {...quote,status,change,fresh:fresh||Boolean(closed&&item.clock.last&&quote.session_date>=item.clock.last)};
+}
 function ticker(item){
-  const p=item.points.at(-1), d=delta(item.points,item.unit,item.key);
+  const quote=cardQuote(item), p=item.points.at(-1);
+  const d=quote?.change??delta(item.points,item.unit,item.key);
+  const label=quote?quote.status:item.freq;
+  const stamp=quote?.stamp??p?.period;
   const name=localizeLabel(item.key==='vix'?'VIX恐慌指数':item.name);
-  return `<article class="ticker"><div class="ticker-label">${esc(name)}</div><div class="ticker-val mono">${fmt(p?.value)}</div>${spark(item.points)}<div class="ticker-meta"><b class="${d.side>0?'pos':d.side<0?'neg':''}">${d.text}</b><span>${esc(item.freq)} · ${formatTime(p?.period)}</span></div></article>`;
+  return `<article class="ticker"><div class="ticker-label">${esc(name)}</div><div class="ticker-val mono">${fmt(quote?.value??p?.value)}</div>${spark(item.points,quote?.change.side)}<div class="ticker-meta"><b class="${d.side>0?'pos':d.side<0?'neg':''}">${d.text}</b><span>${esc(label)} · ${formatTime(stamp)}</span></div></article>`;
 }
 function condition(frame, unit, next, showGuidance=true){
   if(frame.side==null) return `<p>${esc(frame.reason)}</p>`;
@@ -99,12 +115,12 @@ function sectorCard(s, narrative, old, historical=false, forecasts=[]){
   const refs = (narrative?.refs||[]).map(id=>rows.find(x=>x.id===id)).filter(Boolean);
   const status=changed?'方向已变':score(s)?'接近确认':f.side==null?'待确认':'持续观察';
   return `<details class="sector" data-sector="${s.id}"><summary>
-      <span class="sector-title"><strong>${esc(s.name)}</strong><small>${esc(s.reference_name)} · ${formatTime(s.point?.period)}</small></span>
+      <span class="sector-title"><strong>${esc(s.name)}</strong><small>${esc(s.reference_name)} · ${formatTime(s.trend_point?.period||s.point?.period)}${s.trend_point?.live?` · ${isEnglish()?'live':'实时'} ${fmt(s.trend_point.value)} ${esc(s.unit)}`:''}</small></span>
       <span class="sector-direction"><small>1–3 个交易日</small>${chip(f.direction,accent(f))}</span>
       <span class="sector-direction"><small>2–6 周</small>${chip(w.direction,accent(w))}</span>
       <span class="sector-state">${esc(status)} <b aria-hidden="true">⌄</b></span>
     </summary><div class="sector-body">
-    ${forecastPanel(forecasts.filter(x=>x.sector===s.id),s.point)}<div class="research"><div><h4>核心论点</h4><p>${esc(narrative?.thesis || '当前规则方向见上方。')}</p></div><div><h4>反证与观察</h4><p>${esc(narrative?.counter || s.focus)}</p></div><div><h4>条件式行动</h4><p>${esc(narrative?.action || '等待下一次研判。')}</p></div></div>
+    ${forecastPanel(forecasts.filter(x=>x.sector===s.id),s.trend_point||s.point)}<div class="research"><div><h4>核心论点</h4><p>${esc(narrative?.thesis || '当前规则方向见上方。')}</p></div><div><h4>反证与观察</h4><p>${esc(narrative?.counter || s.focus)}</p></div><div><h4>条件式行动</h4><p>${esc(narrative?.action || '等待下一次研判。')}</p></div></div>
     <div class="triggers"><div><h4>短线触发条件 · ${f.window} 期</h4>${condition(f,s.unit,historical?null:s.next,false)}</div><div><h4>波段触发条件 · ${w.window} 期</h4>${condition(w,s.unit,historical?null:s.next,false)}</div></div>
     <div class="evidence"><h4>数据证据</h4>${(refs.length?refs:rows.slice(0,5)).map(p=>`<span>${link(p.url,p.name,false)} <b>${fmt(p.value)} ${esc(p.unit)}</b> <small>${formatTime(p.period)} · ${esc(p.source)}</small></span>`).join('')||'<span class="quiet">等候可用数据。</span>'}</div>
     </div></details>`;
@@ -132,11 +148,11 @@ function overview(d){
   records.sort((a,b)=>rank(b)-rank(a));
   const changes=d.changes||[];
   const notes=changes.map(item=>[item.name,`${signed(item.change_pct,2)}% · ${item.multiple} 倍常态波动 · ${formatTime(item.previous_period)} 至 ${formatTime(item.period)}`,item.url]);
-  const crossLabels={sp500:'标普 500',vix:'VIX恐慌指数',hy_oas:'高收益债利差',real10:'美国 10 年期实际利率',dollar:'广义美元指数'};
+  const crossLabels={sp500:'标普 500',vix:'VIX恐慌指数',hy_oas:'高收益债利差',real10:'美国 10 年期实际利率',dxy:'美元指数 · DXY'};
   const crossMarket=Object.values(d.cross_market||{}).map(item=>{
-    const p=item.points.at(-1),change=delta(item.points,item.unit,item.key);
-    const state=!p?'未取得':!item.fresh?'数据滞后':item.freq.includes('分钟')?'盘中':'最近收盘';
-    return `<div class="cross-item"><b>${esc(crossLabels[item.key]||item.name)}</b><strong class="${change.side>0?'pos':change.side<0?'neg':''}">${change.text}</strong><small>${state} · ${formatTime(p?.period)}</small></div>`;
+    const quote=cardQuote(item),p=item.points.at(-1),change=quote?.change??delta(item.points,item.unit,item.key);
+    const state=quote?.status??(!p?'未取得':!item.fresh?'数据滞后':item.freq.includes('分钟')?'盘中':'最近收盘');
+    return `<div class="cross-item"><b>${esc(crossLabels[item.key]||item.name)}</b><strong class="${change.side>0?'pos':change.side<0?'neg':''}">${change.text}</strong><small>${state} · ${formatTime(quote?.stamp??p?.period)}</small></div>`;
   }).join('');
   const calendar=(d.calendar||[]).slice(0,6);
   const calendarPanel=`<div class="aside-panel home-calendar"><div class="section-head"><h2>经济日历</h2><a class="source" href="#events">查看全部</a></div>${calendar.length?calendar.map(calendarRow).join(''):'<p class="empty">未来七天暂无已采集日程。</p>'}<small class="calendar-attribution"><a href="https://xoomar.com/markets/calendar" target="_blank" rel="noopener">Data: XOOMAR</a> · BEA、BLS 及各央行官方日程。</small></div>`;
@@ -150,21 +166,43 @@ function overview(d){
   <div class="aside-panel"><h2>研判状态</h2><dl><dt>最近检查</dt><dd>${formatTime(check?.stamp)}</dd><dt>最近发布</dt><dd>${formatTime(latest?.stamp)}</dd><dt>规则版本</dt><dd class="mono">${esc(d.snapshot.version)}</dd>${d.last_ai&&latest?.mode!=='ai'?`<dt>上次 AI 研判</dt><dd>${formatTime(d.last_ai.stamp)}</dd>`:''}</dl>${check?.status==='unchanged'?'<p class="quiet">证据未变，维持上轮研判。</p>':''}<a class="source" href="#reports">查看历史研判</a></div>${calendarPanel}</aside></div>`;
 }
 function marketCard(s){
-  const p = s.points.at(-1);const d=delta(s.points,s.unit,s.key);
+  const quote=cardQuote(s),p=s.points.at(-1);
+  const d=quote?.change??delta(s.points,s.unit,s.key);
   const trendClass=d.side>0?'up':d.side<0?'down':'flat';
   const state=!p?'未取得':!s.fresh?'数据滞后':s.clock?.state==='休市'?'最近收盘':s.freq.includes('分钟')&&s.clock?.state==='交易中'?'盘中':'已更新';
-  return `<details class="market-card"><summary><span><b>${esc(s.name)}</b><small>${esc(s.source)} · ${esc(s.freq)}</small></span>${chip(p?(s.fresh?s.clock.state:'数据滞后'):'未取得',p&&s.fresh?trendClass:'muted')}<strong class="mono">${fmt(p?.value)}<small>${esc(s.unit)}</small></strong>${spark(s.points)}<small class="market-observation"><b class="${d.side>0?'pos':d.side<0?'neg':''}">${d.text}</b><span class="market-period-status">${formatTime(p?.period)} · ${state}</span><span class="market-collected">采集 ${formatTime(p?.seen)}</span></small></summary><div class="market-more">${p?`<p>${link(p.url,'原始来源')} · 数据期 ${formatTime(p.period)} · 采集 ${formatTime(p.seen)}${p.published?` · 发布 ${formatTime(p.published)}`:''}</p><table><thead><tr><th>数据期</th><th>值</th></tr></thead><tbody>${s.points.slice(-12).reverse().map(x=>`<tr><td>${formatTime(x.period)}</td><td class="mono">${fmt(x.value)}</td></tr>`).join('')}</tbody></table>`:'等待首条有效记录。'}</div></details>`;
+  const quoteInfo=quote?`<p>${link(quote.url,'报价来源',false)} · ${formatTime(quote.stamp)}</p>`:'';
+  const publicationNote={
+    wti:'EIA 现货基准按周发布日度数据。',
+    brent:'EIA 现货基准按周发布日度数据。',
+    oilstock:'EIA 按周发布商业原油库存。',
+    dollar:'美联储按周发布广义美元指数的日度数据。',
+    hy_oas:'信用利差按日公布。',
+  }[s.key];
+  const cpiGap=['uscpi_yoy','uscore_yoy'].includes(s.key)&&p?.period==='2026-09';
+  const note=cpiGap?'因缺少 2025 年 10 月基期，BLS 未公布 2026 年 10 月同比。':publicationNote;
+  const scheduleNote=note?`<p class="quiet">${esc(note)}</p>`:'';
+  const history=p?`<p>${link(p.url,'原始来源')} · ${esc(s.freq)} · 数据期 ${formatTime(p.period)} · 采集 ${formatTime(p.seen)}${p.published?` · 发布 ${formatTime(p.published)}`:''}</p><table><thead><tr><th>数据期</th><th>值</th></tr></thead><tbody>${s.points.slice(-12).reverse().map(x=>`<tr><td>${formatTime(x.period)}</td><td class="mono">${fmt(x.value)}</td></tr>`).join('')}</tbody></table>`:'';
+  const badge=quote?.status??(p?(s.fresh?s.clock.state:'数据滞后'):'未取得');
+  const titleSource=quote?`${esc(quote.source)} · ${esc(s.freq)}`:`${esc(s.source)} · ${esc(s.freq)}`;
+  return `<details class="market-card" data-market-key="${esc(s.key)}"><summary><span><b>${esc(s.name)}</b><small>${titleSource}</small></span>${chip(badge,(quote?.fresh??s.fresh)?trendClass:'muted')}<strong class="mono">${fmt(quote?.value??p?.value)}<small>${esc(s.unit)}</small></strong>${spark(s.points,d.side)}<small class="market-observation"><b class="${d.side>0?'pos':d.side<0?'neg':''}">${d.text}</b><span class="market-period-status">${formatTime(quote?.stamp??p?.period)}${quote?'':` · ${state}`}</span><span class="market-collected">采集 ${formatTime(quote?.seen??p?.seen)}</span></small></summary><div class="market-more">${quoteInfo}${scheduleNote}${history||(!quote?'等待首条有效记录。':'')}</div></details>`;
 }
 function market(d){
+  // The 5-minute crypto series supply quotes for their daily cards.
+  const visibleSeries = d.series.filter(series=>!['btc_5m','eth_5m'].includes(series.key));
   const groupOrder=['美国股市','中国股市','全球股市','利率','贵金属','外汇','能源','加密货币','宏观'];
-  const groups=[...new Set(d.series.map(s=>s.group))].sort((a,b)=>(groupOrder.indexOf(a)<0?groupOrder.length:groupOrder.indexOf(a))-(groupOrder.indexOf(b)<0?groupOrder.length:groupOrder.indexOf(b)));
-  const seriesInGroup=g=>d.series.filter(s=>s.group===g).map((series,index)=>({series,index})).sort((a,b)=>{
+  const groups=[...new Set(visibleSeries.map(s=>s.group))].sort((a,b)=>(groupOrder.indexOf(a)<0?groupOrder.length:groupOrder.indexOf(a))-(groupOrder.indexOf(b)<0?groupOrder.length:groupOrder.indexOf(b)));
+  const seriesInGroup=g=>visibleSeries.filter(s=>s.group===g).map((series,index)=>({series,index})).sort((a,b)=>{
+    if(g==='能源'){
+      const priority=['wti_futures','brent_futures','wti','brent','oilstock'];
+      const rank=key=>priority.includes(key)?priority.indexOf(key):priority.length;
+      return rank(a.series.key)-rank(b.series.key)||a.index-b.index;
+    }
     if(g!=='宏观')return a.index-b.index;
     const rank=({US:0,OTHER:1,CN:2});
     const bucket=name=>name.startsWith('美国')?'US':name.startsWith('中国')?'CN':'OTHER';
     return rank[bucket(a.series.name)]-rank[bucket(b.series.name)]||a.index-b.index;
   }).map(({series})=>series);
-  return `${heading('资产与指标','市场与宏观','覆盖全球主要股市、利率、贵金属、外汇、能源、加密货币与宏观指标。')}<div class="filters" aria-label="按领域筛选"><button class="selected" data-group="all">全部</button>${groups.map(g=>`<button data-group="${esc(g)}">${esc(g)}</button>`).join('')}</div>
+  return `${heading('资产与指标','市场与宏观','优先显示最新可用报价，报价可能延迟。其余指标按来源公布时间更新。')}<div class="filters" aria-label="按领域筛选"><button class="selected" data-group="all">全部</button>${groups.map(g=>`<button data-group="${esc(g)}">${esc(g)}</button>`).join('')}</div>
   ${groups.map(g=>`<section class="market-section" data-market-group="${esc(g)}"><h2>${esc(g)}</h2><div class="market-grid">${seriesInGroup(g).map(marketCard).join('')}</div></section>`).join('')}
   `;
 }
@@ -271,10 +309,14 @@ async function load(refresh=false){
     const d=route==='history'||route==='heatmaps'?null:await api(route);if(id!==generation)return;
     if(route==='overview')cache=d;
     const open=refresh?[...main.querySelectorAll('.sector[open]')].map(x=>x.dataset.sector):[];
+    const marketOpen=refresh?new Set([...main.querySelectorAll('details[data-market-key][open]')].map(x=>x.dataset.marketKey)):new Set();
+    const marketGroup=refresh?main.querySelector('[data-group].selected')?.dataset.group:null;
     stopHeatmaps?.();stopHeatmaps=undefined;
     const renderer=route==='heatmaps'?()=>heatmaps(lang):({overview,market,heatmaps,reports,history:historyPage}[route]||events);
     main.innerHTML=localizeHtml(renderer(d));
     if(open.length)main.querySelectorAll('.sector').forEach(x=>{x.open=open.includes(x.dataset.sector);});
+    if(marketOpen.size)main.querySelectorAll('details[data-market-key]').forEach(x=>{x.open=marketOpen.has(x.dataset.marketKey);});
+    if(marketGroup)main.querySelectorAll('[data-group]').forEach(x=>{if(x.dataset.group===marketGroup)x.click();});
     if(route==='reports'&&d.history.length)selectReport(d.history[0].id);if(route==='history')fetchHistory();
     if(route==='events')renderEventList();
     if(current&&current!==route&&!refresh)window.scrollTo(0,0);
@@ -325,6 +367,6 @@ languageSwitch.addEventListener('change',async()=>{
 });
 setPageLanguage();
 window.addEventListener('hashchange',()=>load());
-setInterval(()=>{if(current==='overview'&&!document.hidden)load(true);},60000);
+setInterval(()=>{if(['overview','market'].includes(current)&&!document.hidden)load(true);},60000);
 load();
 

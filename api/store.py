@@ -33,6 +33,8 @@ def init():
         db.executescript('''
         CREATE TABLE IF NOT EXISTS obs(id INTEGER PRIMARY KEY, series TEXT, period TEXT, value REAL, amount REAL, published TEXT, seen TEXT, url TEXT);
         CREATE INDEX IF NOT EXISTS obs_time ON obs(series,period,id DESC);
+        CREATE TABLE IF NOT EXISTS quotes(series TEXT PRIMARY KEY, value REAL NOT NULL, previous_close REAL,
+          stamp TEXT NOT NULL, session_date TEXT NOT NULL, source TEXT NOT NULL, url TEXT NOT NULL, seen TEXT NOT NULL, amount REAL);
         CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, fingerprint TEXT UNIQUE, title TEXT, stamp TEXT, source TEXT, url TEXT, kind TEXT, topic TEXT, seen TEXT);
         CREATE TABLE IF NOT EXISTS jobs(name TEXT PRIMARY KEY, checked TEXT, success TEXT, error TEXT, failures INTEGER DEFAULT 0);
         CREATE TABLE IF NOT EXISTS config(key TEXT PRIMARY KEY,value TEXT);
@@ -48,6 +50,8 @@ def init():
         CREATE INDEX IF NOT EXISTS ai_forecast_report ON ai_forecasts(report);
         CREATE INDEX IF NOT EXISTS ai_forecast_pending ON ai_forecasts(series,period) WHERE realised IS NULL;
         ''')
+        quote_columns={row['name'] for row in db.execute('PRAGMA table_info(quotes)')}
+        if 'amount' not in quote_columns: db.execute('ALTER TABLE quotes ADD COLUMN amount REAL')
         event_columns={row['name'] for row in db.execute('PRAGMA table_info(events)')}
         if 'title_en' not in event_columns:
             db.execute('ALTER TABLE events ADD COLUMN title_en TEXT')
@@ -86,8 +90,21 @@ def put(db,series,period,value,url,amount=None,published=None,*,allowed=None):
     if prev and tuple(prev)[:3]==(value,amount,published): return prev['id']
     return db.execute('INSERT INTO obs(series,period,value,amount,published,seen,url) VALUES(?,?,?,?,?,?,?)',(series,period,value,amount,published,now(),url)).lastrowid
 
+def put_quote(db, series, value, previous_close, stamp, session_date, source, url, amount=None):
+    db.execute("""INSERT INTO quotes(series,value,previous_close,stamp,session_date,source,url,seen,amount) VALUES(?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(series) DO UPDATE SET value=excluded.value,previous_close=excluded.previous_close,
+        stamp=excluded.stamp,session_date=excluded.session_date,source=excluded.source,url=excluded.url,
+        seen=excluded.seen,amount=excluded.amount
+        WHERE excluded.stamp>=quotes.stamp""", (series,value,previous_close,stamp,session_date,source,url,now(),amount))
+
+
 def history(db,series,n=90,after=None):
+    from .catalog import DAILY_WITH_LEGACY_SNAPSHOTS
+
     clause='AND period>?' if after else ''
+    if series in DAILY_WITH_LEGACY_SNAPSHOTS:
+        # Keep older quote rows addressable by report evidence IDs, outside daily charts.
+        clause += ' AND length(period)=10'
     args=[series]+([after] if after else [])+[n]
     order='ASC' if after else 'DESC'
     rows=db.execute(f'SELECT * FROM obs WHERE id IN (SELECT max(id) FROM obs WHERE series=? {clause} GROUP BY period ORDER BY period {order} LIMIT ?) ORDER BY period',args)

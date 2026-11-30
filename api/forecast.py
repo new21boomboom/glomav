@@ -20,7 +20,7 @@ def eligible(snap):
         return []
     result=[]
     for sector in snap['sectors']:
-        point=sector.get('point')
+        point=sector.get('trend_point') or sector.get('point')
         if (not point or len(point['period'])!=10 or point['series'] not in SERIES
                 or point['period']!=last_closed(point['series'],when)):
             continue
@@ -51,7 +51,7 @@ def save(db, report, snap, forecasts, issued_at, lang='zh'):
     sectors={s['id']:s for s in snap['sectors']}
     issued=news.event_time(issued_at)
     for item in forecasts:
-        sector=sectors[item['sector']]; point=sector['point']; horizon=item['horizon']
+        sector=sectors[item['sector']]; point=sector.get('trend_point') or sector['point']; horizon=item['horizon']
         if db.execute('SELECT 1 FROM obs WHERE series=? AND period>? AND period<=? AND seen<=? LIMIT 1',
                       (point['series'],point['period'],last_closed(point['series'], issued),issued_at)).fetchone():
             continue
