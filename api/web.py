@@ -163,23 +163,55 @@ def market(lang: str = Query(default='zh', pattern='^(zh|en)$')):
     return {'series': result}
 
 
+def event_display(item, *, calendar=False):
+    fields = ('kind','stamp','url','source','topic','title','title_zh','title_en')
+    if calendar:
+        fields += ('previous','forecast','forecast_seen','actual','unit','source_urls','sources')
+    return {key:item[key] for key in fields if key in item}
+
+
 @app.get('/api/events')
-def events(lang: str = Query(default='zh', pattern='^(zh|en)$'), tz: str | None = None):
+def events(lang: str = Query(default='zh', pattern='^(zh|en)$'), tz: str | None = None,
+           compact: bool = False, list_only: bool = False, offset: int = Query(default=0, ge=0),
+           kind: str = Query(default='all', pattern='^(all|official|media)$'), q: str = ''):
     local_zone=viewer_timezone(tz)
     with store.session() as db:
         items = recent_events(db, 600, 7, local_zone)
         if lang=='en':items=news.limit_chinese_media(items)
-        translated_snapshot(db, {'events': items},lang)
+        # recent_events reads the current titles directly from the events table.
+        if compact:
+            query=q.strip().casefold()
+            title_field='title_en' if lang=='en' else 'title_zh'
+            matches=[item for item in items if item['kind']!='calendar' and (kind=='all' or item['kind']==kind)
+                     and (not query or query in ' '.join(str(value or '') for value in
+                          (item.get(title_field) or item.get('title'),item.get('source'),item.get('topic'))).casefold())]
+            result={'page':[event_display(item) for item in matches[offset:offset+20]], 'total':len(matches)}
+            if list_only:
+                return result
+        else:
+            translated_snapshot(db, {'events': items},lang)
         calendar=merge_calendar_events([item for item in items if item['kind']=='calendar'])
         items=[item for item in items if item['kind']!='calendar']+calendar
         daily_summary=news.summary_view(db,lang=lang,timezone=local_zone)
         translated_snapshot(db,daily_summary,lang)
     end = dt.datetime.now(local_zone).date() + dt.timedelta(days=7)
+    if compact:
+        daily_summary['events']=[event_display(item) for item in daily_summary['events']]
+        return {**result,'items':[event_display(item,calendar=True) for item in calendar],
+                'calendar_max':end.isoformat(),'daily_summary':daily_summary}
     return {'items': items, 'calendar_max': end.isoformat(),'daily_summary':daily_summary}
 
 
+def report_summary(row):
+    if not row:
+        return None
+    return {'stamp':row['stamp'], 'narrative':{key:json.loads(row[key]) if row[key] else None
+             for key in ('market_summary','market_summary_directions')},
+            'snapshot':{'research_sources':json.loads(row['research_sources'] or '[]')}}
+
+
 @app.get('/api/reports')
-def reports(date: str | None = None, before_id: int | None = Query(default=None, ge=1), limit: int = Query(default=10, ge=1, le=100), lang: str = Query(default='zh', pattern='^(zh|en)$'), tz: str | None = None):
+def reports(date: str | None = None, before_id: int | None = Query(default=None, ge=1), limit: int = Query(default=10, ge=1, le=100), lang: str = Query(default='zh', pattern='^(zh|en)$'), tz: str | None = None, compact: bool = False, list_only: bool = False):
     where=[]
     args=[]
     if date:
@@ -196,28 +228,26 @@ def reports(date: str | None = None, before_id: int | None = Query(default=None,
         where.append('id<?');args.append(before_id)
     clause=(' WHERE '+' AND '.join(where)) if where else ''
     with store.session() as db:
-        rows = db.execute(f'SELECT id,stamp,mode,snapshot FROM reports{clause} ORDER BY id DESC LIMIT ?',(*args,limit+1)).fetchall()
+        rows = db.execute(f"SELECT id,stamp,mode,json_extract(snapshot,'$.version') AS version FROM reports{clause} ORDER BY id DESC LIMIT ?",(*args,limit+1)).fetchall()
         has_more=len(rows)>limit
-        rows=rows[:limit]
-        history = []
-        for row in rows:
-            snap = json.loads(row['snapshot'])
-            history.append({'id': row['id'], 'stamp': row['stamp'], 'mode': row['mode'],
-                            'version': snap['version']})
+        history=[dict(row) for row in rows[:limit]]
+        listing={'history':history,'version':RULE_VERSION,'has_more':has_more,
+                 'next_before_id':history[-1]['id'] if has_more else None}
+        if list_only:
+            return listing
         metrics = [dict(r) for r in db.execute('SELECT o.horizon,count(*) AS samples,sum(o.hit) AS correct FROM outcomes o JOIN reports r ON r.id=o.report WHERE r.lang=? GROUP BY o.horizon',(lang,))]
         ai_metrics = forecast.metrics(db,lang)
-        latest_ai = db.execute("SELECT * FROM reports WHERE mode='ai' AND lang=? ORDER BY id DESC LIMIT 1",(lang,)).fetchone()
-        ai_payload=report_payload(latest_ai,db,lang)
-        if ai_payload:
+        fields="stamp,narrative->'market_summary' AS market_summary,narrative->'market_summary_directions' AS market_summary_directions,snapshot->'research_sources' AS research_sources" if compact else '*'
+        latest_ai = db.execute(f"SELECT {fields} FROM reports WHERE mode='ai' AND lang=? ORDER BY id DESC LIMIT 1",(lang,)).fetchone()
+        ai_payload=report_summary(latest_ai) if compact else report_payload(latest_ai,db,lang)
+        if ai_payload and not compact:
             translated_snapshot(db,ai_payload['snapshot'],lang)
             ai_payload['ai_forecasts']=translated_forecasts(db,ai_payload['id'],lang)
-    return {'history': history, 'metrics': metrics, 'ai_metrics': ai_metrics, 'version': RULE_VERSION, 'has_more': has_more,
-            'next_before_id': history[-1]['id'] if has_more and history else None,
-            'latest_ai':ai_payload}
+    return {**listing,'metrics':metrics,'ai_metrics':ai_metrics,'latest_ai':ai_payload}
 
 
 @app.get('/api/reports/{report_id}')
-def report(report_id: int, lang: str = Query(default='zh', pattern='^(zh|en)$')):
+def report(report_id: int, lang: str = Query(default='zh', pattern='^(zh|en)$'), compact: bool = False):
     with store.session() as db:
         row = db.execute('SELECT * FROM reports WHERE id=? AND lang=?', (report_id,lang)).fetchone()
         if not row:
@@ -225,6 +255,16 @@ def report(report_id: int, lang: str = Query(default='zh', pattern='^(zh|en)$'))
         payload=report_payload(row,db,lang)
         translated_snapshot(db,payload['snapshot'],lang)
         payload['ai_forecasts']=translated_forecasts(db, report_id,lang)
+        if compact:
+            snap=payload['snapshot']
+            narrative=payload['narrative']
+            payload['narrative']={key:narrative[key] for key in
+                                  ('market_summary','market_summary_directions',*(s['id'] for s in snap['sectors']))
+                                  if key in narrative}
+            payload['snapshot']={'version':snap['version'],'sectors':snap['sectors'],
+                                 'research_sources':snap.get('research_sources',[]),
+                                 'events':[{**event_display(item),'id':item.get('id')} for item in snap['events']]}
+            return payload
         return {**payload,
                 'outcomes': [dict(r) for r in db.execute('SELECT * FROM outcomes WHERE report=?', (report_id,))]}
 

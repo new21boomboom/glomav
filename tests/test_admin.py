@@ -37,6 +37,55 @@ class AdminTests(unittest.TestCase):
         self.assertTrue(any(event['fingerprint']=='calendar-inside' for event in calendar))
         self.assertFalse(any(event['fingerprint']=='calendar-outside' for event in calendar))
 
+    def test_compact_events_paginates_and_filters_beyond_first_page(self):
+        now=dt.datetime.now(store.UTC)
+        with store.session() as db:
+            for i in range(25):
+                stamp=(now-dt.timedelta(minutes=i)).isoformat(timespec='seconds')
+                db.execute('INSERT INTO events(fingerprint,title,title_zh,title_en,stamp,source,url,kind,topic,seen) VALUES(?,?,?,?,?,?,?,?,?,?)',
+                           (f'event-{i}',f'Title {i}',f'标题 {i}',f'Translation {i}',stamp,'Reuters',
+                            f'https://example.com/{i}','official' if i==24 else 'media','美国',stamp))
+        first=self.client.get('/api/events?compact=true').json()
+        self.assertEqual(first['total'],25)
+        self.assertEqual(len(first['page']),20)
+        self.assertIn('daily_summary',first)
+        self.assertNotIn('fingerprint',first['page'][0])
+        second=self.client.get('/api/events?compact=true&list_only=true&offset=20').json()
+        self.assertEqual(set(second),{'page','total'})
+        self.assertEqual(len(second['page']),5)
+        self.assertFalse({e['url'] for e in first['page']} & {e['url'] for e in second['page']})
+        result=self.client.get('/api/events?compact=true&list_only=true&lang=en&kind=official&q=TRANSLATION').json()
+        self.assertEqual(result['total'],1)
+        self.assertEqual(result['page'][0]['title_en'],'Translation 24')
+
+    def test_compact_reports_preserve_full_detail(self):
+        seen=store.now()
+        sector={'id':'us','primary':'sp500','point':{'id':42,'value':5000},
+                'frames':{'short':{'side':1,'upper':5010},'swing':{'side':0}},'evidence':{'sp500':{'id':42}}}
+        full={'sectors':[sector],'events':[{'title':'Archived headline'}],'version':engine.RULE_VERSION}
+        narrative={'us':{'thesis':'Keep the thesis','refs':[42],'event_refs':[1]},'market_summary':'Full summary'}
+        with store.session() as db:
+            for lang in ('zh','en'):
+                for mode in ('ai','rules'):
+                    db.execute('INSERT INTO reports(stamp,mode,snapshot,narrative,lang) VALUES(?,?,?,?,?)',
+                               (seen,mode,json.dumps(full),json.dumps(narrative),lang))
+        for lang in ('zh','en'):
+            report_id=2 if lang=='zh' else 4
+            detail=self.client.get(f'/api/reports/{report_id}',params={'lang':lang}).json()
+            self.assertEqual(detail['snapshot'],full)
+            self.assertEqual(detail['narrative'],narrative)
+            listing=self.client.get('/api/reports',params={'lang':lang,'compact':True}).json()
+            self.assertEqual(listing['latest_ai']['narrative']['market_summary'],'Full summary')
+            self.assertNotIn('events',listing['latest_ai']['snapshot'])
+            only=self.client.get('/api/reports',params={'lang':lang,'list_only':True,'limit':1}).json()
+            self.assertEqual(only['next_before_id'],report_id)
+            self.assertNotIn('latest_ai',only)
+            compact=self.client.get(f'/api/reports/{report_id}',params={'lang':lang,'compact':True}).json()
+            self.assertEqual(compact['snapshot']['sectors'],full['sectors'])
+            self.assertEqual(compact['snapshot']['events'][0]['title'],'Archived headline')
+            self.assertEqual(compact['narrative']['us']['event_refs'],[1])
+            self.assertNotIn('outcomes',compact)
+
     def test_authentication_csrf_and_public_settings_removed(self):
         self.assertEqual(self.client.get('/api/admin/config').status_code,401)
         self.assertEqual(self.client.post('/api/settings',json={'interval':60},headers=self.headers).status_code,404)
