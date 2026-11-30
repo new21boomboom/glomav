@@ -84,19 +84,24 @@ AI 基于采集到的标题总结过去24小时重点新闻及可能的市场影
 
 ## AI 与密钥
 
-AI大模型接口可以在系统管理界面配置，也可以提前在环境变量配置。
+AI 模型接口可在管理后台配置，也可通过服务器的 `/etc/finboard/finboard.env` 提供初始配置。后台已保存的模型配置优先。
 
 XOOMAR 经济日历密钥通过服务器环境文件 `XOOMAR_API_KEY` 配置，仅采集进程使用；当前适配器每 2 小时获取一次美国高/中影响事件。该接口不覆盖其他国家/地区，全球其他日程仍由现有官方来源提供。页面展示 XOOMAR 与其底层数据源署名。
 
-没有 AI 密钥时，系统仍生成可追溯规则研判，设置页显示“AI 接口待接入”。需要启用已有 OpenAI 兼容接口时，以管理员权限编辑服务器上的 `/etc/finboard/finboard.env`，配置并解除注释：
+没有 AI 密钥时，系统仍生成可追溯的规则研判。下面是部署用的环境变量示例，实际接口地址和密钥只在服务器上填写：
 
 ```ini
-FINBOARD_AI_BASE_URL=https://api.provider.example/v1
-FINBOARD_AI_MODEL=provider-model-name
-FINBOARD_AI_API_KEY=replace-with-private-key
+FINBOARD_DB=/var/lib/finboard/board.sqlite
+FINBOARD_AI_NAME=finboard
+FINBOARD_AI_BASE_URL=
+FINBOARD_AI_MODEL=gpt-6.1-terra
+FINBOARD_AI_API_KEY=
+XOOMAR_API_KEY=
 ```
 
-`FINBOARD_AI_BASE_URL` 可填 `/v1`，也可直接填完整 `/v1/chat/completions`。外部端点必须使用 HTTPS；HTTP 仅允许回环地址用于本机模型。将密钥文件保持为 `root:root 0600`，然后运行：
+`FINBOARD_AI_BASE_URL` 填服务根地址、以 `/v1` 结尾的接口地址或完整的 `/v1/chat/completions` 地址。外部端点必须使用 HTTPS；HTTP 仅允许回环地址用于本机模型。`FINBOARD_AI_MODEL` 要替换为所选服务商提供的模型 ID。`FINBOARD_AI_NAME` 为现有部署示例中的名称，当前版本不读取此变量；要更改显示名称，请在管理后台设置。`XOOMAR_API_KEY` 可留空，此时不采集 XOOMAR 日历。
+
+将环境文件的属主和权限保持为 `root:root`、`0600`。修改后重启 Web 服务；如需立即检查研判，可手动启动研判任务：
 
 ```sh
 systemctl restart finboard
