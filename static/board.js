@@ -5,6 +5,7 @@ const el = (id) => document.getElementById(id);
 const main = el('main');
 const navigationMarkup=document.querySelector('nav').innerHTML;
 const footerMarkup=document.querySelector('footer').innerHTML;
+const footerEnglishMarkup='<span>Markets update according to their trading sessions or official release times.</span><span>For any questions or suggestions, please <a href="mailto:new21boomboom@gmail.com">contact us</a>.</span><span>This site is for macroeconomic research only and does not constitute investment advice.</span>';
 const pages = ['overview', 'market', 'heatmaps', 'events', 'reports', 'history'];
 let timeFormat = new Intl.DateTimeFormat(lang==='en'?'en-US':'zh-CN', {month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hourCycle:'h23'});
 let numbers = new Intl.NumberFormat(lang==='en'?'en-US':'zh-CN', {maximumFractionDigits:4});
@@ -315,7 +316,7 @@ function setPageLanguage(){
   el('brand-subtitle').textContent=isEnglish()?'Global Market AI View':'全球金融AI看板';
   const nav=document.querySelector('nav');nav.innerHTML=isEnglish()?localizeHtml(navigationMarkup):navigationMarkup;
   nav.setAttribute('aria-label',isEnglish()?'Primary navigation':'主导航');
-  const footer=document.querySelector('footer');footer.innerHTML=isEnglish()?localizeHtml(footerMarkup):footerMarkup;
+  const footer=document.querySelector('footer');footer.innerHTML=isEnglish()?footerEnglishMarkup:footerMarkup;
   main.innerHTML=isEnglish()?localizeHtml(main.innerHTML):main.innerHTML;
 }
 languageSwitch.addEventListener('change',async()=>{
