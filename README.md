@@ -4,11 +4,11 @@
 
 ## 部署
 
-需要 Python 3.11+、SQLite 和 Nginx。服务默认监听回环地址 `127.0.0.1:18789`，建议通过 Nginx 反向代理提供访问。`deploy/` 包含 Ubuntu systemd 单元和安装辅助脚本；安装脚本面向已有 Nginx 站点的主机，运行前请先检查脚本中的访问控制和站点集成方式，并按目标 VPS 调整。
+需要 Python 3.11+、SQLite 和 Nginx。服务默认监听回环地址 `127.0.0.1:18789`，建议通过 Nginx 反向代理提供访问。Ubuntu 安装、加密备份和恢复步骤见[部署与灾备手册](deploy/README.md)。
 
 生产环境配置放在 `/etc/finboard/finboard.env`，数据库和 Fernet 密钥文件放在 `/var/lib/finboard/`。这些运行时文件、数据库和真实 API 凭据不应提交到 Git。公网部署还需自行配置域名、HTTPS、防火墙和管理后台访问策略。
 
-> 服务器故障后，可用 GitHub 重新部署代码。要恢复原来的历史数据及设置，请同时准备[加密异机备份](#灾难恢复)。
+> 服务器故障后，可用 GitHub 重新部署代码。要恢复原来的历史数据及设置，请同时准备[加密异机备份](deploy/README.md#备份)。
 
 只读 API：`/api/overview`、`/api/market`、`/api/events`、`/api/reports`、`/api/reports/{id}`、`/api/health`。管理 API 位于 `/api/admin/*`，需要管理员会话并校验同源与 CSRF 令牌；原 `/api/settings` 写入口已移除。无需安装浏览器依赖或单独 JavaScript 构建。
 
@@ -75,172 +75,6 @@ systemctl list-timers 'finboard-*'
 journalctl -u finboard.service -n 100
 journalctl -u finboard-worker@collect.service -n 100
 ```
-
-## 灾难恢复
-
-在 Ubuntu 24.04 上使用 GitHub 的代码重建 GloMAV。恢复原来的历史行情、新闻、研判、复盘、管理员账号、提示词和后台设置，还需要最新的**加密异机备份**。恢复点以最近一份通过校验的异机备份为准。请单独保管备份口令、私有 GitHub 仓库的读取权限、管理员登录凭据和域名及 Cloudflare 账户的恢复方式。
-
-### 在旧服务器生成备份
-
-在当前 Ubuntu 服务器的 root Bash 中执行。先运行 `apt install -y sqlite3 gnupg`，并确认当前发布版本对应的 GitHub 提交号。以下命令使用 SQLite 的在线备份接口读取一致快照，数据库可继续服务。当前 Tunnel 使用 `/etc/cloudflared/glomav-web.yml`，其 `credentials-file` 指向 `/root/.cloudflared/` 内的 JSON 凭据。备份只收集该 Tunnel 所需的文件。若改变后端目录或 Tunnel 配置，先修改下面的路径。
-
-```bash
-(
-  set -euo pipefail
-  umask 077
-  stage=$(mktemp -d /root/finboard-backup.XXXXXX)
-  trap 'rm -rf -- "$stage"' EXIT
-  archive="/root/finboard-$(date -u +%Y%m%dT%H%M%SZ).tar.gz.gpg"
-  test ! -e "$archive"
-
-  sqlite3 -bail -cmd '.timeout 20000' /var/lib/finboard/board.sqlite \
-    ".backup '$stage/board.sqlite'"
-  test "$(sqlite3 "$stage/board.sqlite" 'PRAGMA quick_check;')" = ok
-  if test -f /var/lib/finboard/admin.key; then
-    install -m 0600 /var/lib/finboard/admin.key "$stage/admin.key"
-  fi
-  cp --parents /etc/finboard/finboard.env /etc/finboard/allowed.conf \
-    /etc/nginx/sites-available/codex-homepage "$stage/"
-
-  tunnel_config=/etc/cloudflared/glomav-web.yml
-  tunnel_key=$(awk '$1 == "credentials-file:" {print $2}' "$tunnel_config")
-  test -f "$tunnel_key"
-  cp --parents "$tunnel_config" "$tunnel_key" \
-    /etc/systemd/system/cloudflared.service "$stage/"
-
-  read -rp '实际部署的 GitHub 提交号（40 位）: ' deployed_commit
-  [[ "$deployed_commit" =~ ^[0-9a-f]{40}$ ]]
-  printf '%s\n' "$deployed_commit" > "$stage/git-commit.txt"
-  bundle=$(mktemp -d /root/finboard-encrypted.XXXXXX)
-  trap 'rm -rf -- "$stage" "$bundle"' EXIT
-  tar -C "$stage" -czf - . | gpg --symmetric --cipher-algo AES256 --output "$bundle/backup.gpg"
-  gpg --decrypt "$bundle/backup.gpg" | tar -tzf -
-  mv -- "$bundle/backup.gpg" "$archive"
-  sha256sum "$archive"
-)
-```
-
-`admin.key` 只在保存过加密凭据时生成。已有加密凭据的数据库必须和原来的 `admin.key` 成对恢复。归档还包含服务器环境变量中的 XOOMAR、AI 等凭据。若不用 Tunnel，可省略 Tunnel 相关命令。线上目录通过文件同步部署时没有 Git 元数据。每次发布时记录实际部署的 GitHub 提交号，备份时填写到 `git-commit.txt`。
-
-把 `.gpg` 归档和 SHA-256 校验值移到服务器以外的可信存储，记录备份日期和提交号。使用另一台可信设备核验校验值并用 `gpg --decrypt 归档文件 | tar -tzf -` 检查解密和目录清单。建议每日备份，修改后台配置或凭据后再备份一次。备份加密完成前，临时目录及其中的数据只对 root 可见。
-
-### 在新服务器还原
-
-1. 在空白 Ubuntu 24.04 主机上安装依赖并检出发布版本。用有仓库访问权限的账号执行 clone，再用 `sudo` 安装文件。对于私有仓库，使用已配置的 GitHub SSH 身份或只读部署密钥。`finboard` 是仓库名和服务名，站点名为 GloMAV。
-
-   ```bash
-   set -euo pipefail
-   sudo apt update
-   sudo apt install -y git python3 python3-venv nginx sqlite3 gnupg curl
-   git clone --branch main git@github.com:new21boomboom/finboard.git ~/finboard-recovery
-   # 按备份记录检出对应提交：git -C ~/finboard-recovery checkout --detach 提交号
-   git -C ~/finboard-recovery rev-parse HEAD
-   sudo install -d -m 0755 /opt/finboard
-   git -C ~/finboard-recovery archive HEAD | sudo tar -x -C /opt/finboard
-   sudo python3 -m venv /opt/finboard/venv
-   sudo /opt/finboard/venv/bin/python -m pip install -r /opt/finboard/requirements.txt
-   ```
-
-2. 以 root 还原数据。下面假定归档已从异机复制到 `/root/finboard-backup.tar.gz.gpg`，归档校验值已核对，新主机尚未初始化 Finboard。先将 80 端口限制在本机或可信内网，在同一个 root Bash 会话中执行后续步骤，解密目录会在退出该会话时清理。替换现有实例时，先停止采集与研判 timer、两个 worker 和 Web 服务，保留现有数据库及 WAL、SHM 和密钥，然后使用空的数据目录还原。
-
-   ```bash
-   set -euo pipefail
-   umask 077
-   restore=$(mktemp -d /root/finboard-restore.XXXXXX)
-   trap 'rm -rf -- "$restore"' EXIT
-   gpg --decrypt /root/finboard-backup.tar.gz.gpg | tar -xz -C "$restore"
-   test -s "$restore/board.sqlite"
-   test "$(sqlite3 "$restore/board.sqlite" 'PRAGMA quick_check;')" = ok
-
-   getent passwd finboard >/dev/null || useradd --system --user-group \
-     --home-dir /var/lib/finboard --shell /usr/sbin/nologin finboard
-   install -d -o finboard -g finboard -m 0750 /var/lib/finboard
-   install -d -m 0750 /etc/finboard
-   test ! -e /var/lib/finboard/board.sqlite
-   test ! -e /var/lib/finboard/board.sqlite-wal
-   test ! -e /var/lib/finboard/board.sqlite-shm
-   test ! -e /var/lib/finboard/admin.key
-   install -o finboard -g finboard -m 0640 "$restore/board.sqlite" /var/lib/finboard/board.sqlite
-   if test -f "$restore/admin.key"; then
-     install -o finboard -g finboard -m 0600 "$restore/admin.key" /var/lib/finboard/admin.key
-   fi
-   install -m 0600 "$restore/etc/finboard/finboard.env" /etc/finboard/finboard.env
-   install -m 0644 "$restore/etc/finboard/allowed.conf" /etc/finboard/allowed.conf
-   install -m 0644 "$restore/etc/nginx/sites-available/codex-homepage" \
-     /etc/nginx/sites-available/codex-homepage
-   ln -s /etc/nginx/sites-available/codex-homepage /etc/nginx/sites-enabled/codex-homepage
-   if test -L /etc/nginx/sites-enabled/default; then unlink /etc/nginx/sites-enabled/default; fi
-   cd /opt/finboard
-   bash deploy/install.sh 127.0.0.1
-   ```
-
-   上述 Nginx 命令用于有 Ubuntu 默认站点的空白主机。已还原的 `allowed.conf` 优先于安装脚本参数，恢复后按新网络修改允许访问管理页的地址。Cloudflare Tunnel 转发到回环地址时，Nginx 可能把外部请求视为本机。因此先在 Cloudflare Access 保护 `/admin`、`/api/admin` 及其子路径，也覆盖旧 `/finboard/` 前缀下的同类路径，或在公网入口阻断这些路径，用 SSH 转发 `127.0.0.1:18789` 管理。数据库还原后使用备份时的管理员账号密码。
-
-3. 先验证源站。健康接口应返回 `ok: true`，行情系列数应与备份时间相符。通过 SSH 转发打开后台，核对历史记录、中英文研判和后台配置，并检查 XOOMAR 日历任务日志。
-
-   ```bash
-   nginx -t
-   systemctl is-active finboard nginx finboard-collect.timer finboard-analyse.timer
-   systemctl list-timers 'finboard-*'
-   curl --retry 5 --retry-delay 2 --retry-connrefused -fsS http://127.0.0.1/api/health
-   curl -fsS -o /dev/null http://127.0.0.1/
-   journalctl -u finboard-worker@collect.service -u finboard-worker@analyse.service -n 60 --no-pager
-   ```
-
-4. 恢复公开访问。在新服务器安装 [Cloudflare 官方 `cloudflared` 软件包](https://pkg.cloudflare.com/) 后，执行下面的命令。先在 Cloudflare 控制台确认 `glomav.com` 的 DNS 路由和后台访问规则。若旧隧道不可用，在控制台新建隧道、更新 DNS 路由，并使用新隧道生成的配置与凭据。源站地址填写 `http://127.0.0.1:80`。
-
-   ```bash
-   tunnel_config=/etc/cloudflared/glomav-web.yml
-   tunnel_key=$(awk '$1 == "credentials-file:" {print $2}' "$restore$tunnel_config")
-   case "$tunnel_key" in /root/.cloudflared/*.json) ;; *) exit 1 ;; esac
-   test -s "$restore$tunnel_key"
-   install -d -m 0700 /etc/cloudflared /root/.cloudflared
-   install -o root -g root -m 0600 "$restore$tunnel_config" "$tunnel_config"
-   install -o root -g root -m 0600 "$restore$tunnel_key" "$tunnel_key"
-   install -m 0644 "$restore/etc/systemd/system/cloudflared.service" /etc/systemd/system/cloudflared.service
-   test -x /usr/bin/cloudflared
-   /usr/bin/cloudflared --config "$tunnel_config" tunnel ingress validate
-   systemctl daemon-reload
-   systemctl enable --now cloudflared.service
-   systemctl is-active cloudflared.service
-   curl --retry 5 --retry-delay 2 --retry-all-errors -fsS https://glomav.com/api/health
-   ```
-
-   从外部网络打开 `https://glomav.com/`，验证首页和公开接口，再用无授权的浏览器访问 `/admin`、`/api/admin` 及 `/finboard/` 下对应的管理路径，确认触发 Cloudflare 登录保护或返回 403。最后退出 root Bash 以清理解密目录。
-
-### 只有 GitHub 时重建空站
-
-完成「在新服务器还原」的第 1 步后，在空白 Ubuntu 主机的 root Bash 中执行。以下配置通过 Nginx 提供根站点，管理页面只通过 SSH 转发访问。
-
-```bash
-cd /opt/finboard
-cat > /etc/nginx/sites-available/codex-homepage <<'NGINX'
-server {
-    listen 80 default_server;
-    server_name _;
-    include /etc/finboard/nginx.conf;
-
-    if ($uri ~ ^/(finboard/)?(admin|api/admin)(/|$)) {
-        return 403;
-    }
-    location / {
-        proxy_pass http://127.0.0.1:18789;
-        proxy_set_header Host $http_host;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        add_header Content-Security-Policy "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'" always;
-        add_header X-Content-Type-Options nosniff always;
-        add_header Referrer-Policy no-referrer always;
-    }
-}
-NGINX
-ln -s /etc/nginx/sites-available/codex-homepage /etc/nginx/sites-enabled/codex-homepage
-if test -L /etc/nginx/sites-enabled/default; then unlink /etc/nginx/sites-enabled/default; fi
-bash deploy/install.sh 127.0.0.1
-```
-
-在管理电脑执行 `ssh -N -L 18789:127.0.0.1:18789 用户名@新服务器`，然后在浏览器打开 `http://127.0.0.1:18789/admin`，用首次建库的默认账号登录并立即改密。重新设置 AI 研判和新闻翻译模型、提示词及总览布局。用 `/etc/finboard/finboard.env` 恢复 `XOOMAR_API_KEY`。下一次采集任务会读取新环境，查看日志确认成功。最后在 Cloudflare 控制台创建隧道并绑定域名，按控制台给出的命令安装连接器，源站填 `http://127.0.0.1:80`。空站从新一轮采集开始积累数据。
-
-更换行情供应方、公式或样本口径时，须升级 `RULE_VERSION`，已有报告不会被就地重写。
 
 ## 开发测试
 
