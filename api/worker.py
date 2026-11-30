@@ -164,20 +164,26 @@ def collect(force=False,only=None,backfill=False):
 
 def translate_events(force=False):
     from .engine import model_enabled,model_error_detail,translate_event_titles
-    if not model_enabled('translation'):return
+    if not model_enabled('translation'):return {'zh':{'status':'disabled'},'en':{'status':'disabled'}}
     now=dt.datetime.now(store.UTC);local_today=now.astimezone(CN).date();start=(local_today-dt.timedelta(days=14)).isoformat();end=(local_today+dt.timedelta(days=8)).isoformat()
+    with store.session() as db:interval=int(store.setting(db,'translation_interval',5))
     with store.session() as db:
         todo={
             'zh':[dict(row) for row in db.execute('SELECT id,title FROM events WHERE title_zh IS NULL AND stamp>=? AND stamp<? ORDER BY CASE WHEN kind=\'official\' THEN 0 ELSE 1 END,stamp DESC,id DESC LIMIT 80',(start,end))],
             'en':[dict(row) for row in db.execute('SELECT id,title FROM events WHERE title_en IS NULL AND stamp>=? AND stamp<? ORDER BY CASE WHEN kind=\'official\' THEN 0 ELSE 1 END,stamp DESC,id DESC LIMIT 80',(start,end))],
         }
+    results={}
     for lang,rows in todo.items():
-        if not rows:continue
+        if not rows:
+            results[lang]={'status':'no_work','count':0}
+            continue
         name=f'event_translation_{lang}'
         try:
             with store.session() as db:
                 job=db.execute('SELECT checked FROM jobs WHERE name=?',(name,)).fetchone()
-            if not force and job and now-dt.datetime.fromisoformat(job['checked'])<dt.timedelta(minutes=4):continue
+            if not force and job and now-dt.datetime.fromisoformat(job['checked'])<dt.timedelta(minutes=interval):
+                results[lang]={'status':'waiting','count':0}
+                continue
             titles=translate_event_titles(rows,lang)
             field='title_en' if lang=='en' else 'title_zh'
             with store.session() as db:
@@ -185,11 +191,14 @@ def translate_events(force=False):
                 db.executemany(f'UPDATE events SET {field}=? WHERE id=? AND {field} IS NULL',[(title,ident) for ident,title in titles.items()])
                 db.execute('INSERT INTO jobs(name,checked,success,error,failures) VALUES(?,?,?,NULL,0) ON CONFLICT(name) DO UPDATE SET checked=excluded.checked,success=excluded.success,error=NULL,failures=0',(name,store.now(),store.now()))
             log.info('%s: %s titles translated',name,len(titles))
+            results[lang]={'status':'success','count':len(titles)}
         except Exception as exc:
             detail=model_error_detail(exc) if isinstance(exc,requests.RequestException) else f'{type(exc).__name__}: {str(exc)[:150]}'
             with store.session() as db:
                 db.execute('INSERT INTO jobs(name,checked,error,failures) VALUES(?,?,?,1) ON CONFLICT(name) DO UPDATE SET checked=excluded.checked,error=excluded.error,failures=failures+1',(name,store.now(),detail))
             log.warning('%s: %s',name,detail)
+            results[lang]={'status':'failed','error':detail}
+    return results
 
 
 def translate_content():
@@ -202,7 +211,8 @@ def main():
     logging.basicConfig(level=logging.INFO,format='%(levelname)s %(message)s');store.init()
     if a.mode=='collect':
         collect(a.force,a.only,a.backfill)
-        translate_events(a.force)
+        from .translation_run import scheduled
+        scheduled()
         translate_content()
     elif a.mode=='analyse':
         from .analysis_run import scheduled

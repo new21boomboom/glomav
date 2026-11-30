@@ -3,7 +3,7 @@ import json, os, tempfile, unittest
 import requests
 from unittest.mock import patch, Mock
 from fastapi.testclient import TestClient
-from api import store, runtime, custom, engine, analysis_run
+from api import store, runtime, custom, engine, analysis_run, translation_run, worker
 from api.web import app
 
 class AdminTests(unittest.TestCase):
@@ -61,6 +61,53 @@ class AdminTests(unittest.TestCase):
         self.login()
         analysis_run.save({'status':'running','started':store.now()})
         state=self.client.get('/api/admin/analysis-run').json()
+        self.assertFalse(state['busy'])
+        self.assertEqual(state['run']['status'],'interrupted')
+
+    def test_translation_interval_is_saved_and_validated(self):
+        self.login()
+        self.assertEqual(self.client.get('/api/admin/config').json()['translation_interval'],5)
+        self.assertEqual(self.save({'translation_interval':25}).status_code,200)
+        self.assertEqual(self.client.get('/api/admin/config').json()['translation_interval'],25)
+        self.assertEqual(self.save({'translation_interval':7}).status_code,422)
+        self.assertEqual(self.save({'translation_interval':10085}).status_code,422)
+
+    def test_manual_translation_requires_auth_csrf_and_exclusive_lock(self):
+        path='/api/admin/translation-run'
+        self.assertEqual(self.client.get(path).status_code,401)
+        self.assertEqual(self.client.post(path).status_code,401)
+        self.login()
+        self.assertEqual(self.client.post(path,headers={'Origin':'http://testserver'}).status_code,403)
+        with patch.object(engine,'model_enabled',return_value=False):
+            self.assertEqual(self.client.post(path,headers=self.headers).status_code,422)
+        with translation_run.acquire():
+            self.assertTrue(self.client.get(path).json()['busy'])
+            with patch.object(engine,'model_enabled',return_value=True):
+                self.assertEqual(self.client.post(path,headers=self.headers).status_code,409)
+
+    def test_manual_translation_runs_both_languages_and_reports_results(self):
+        self.login()
+        results={'zh':{'status':'success','count':4},'en':{'status':'no_work','count':0}}
+        def mock_run(force=False):
+            self.assertTrue(force)
+            self.assertIsNone(translation_run.acquire())
+            translation_run.scheduled()
+            return results
+        with patch.object(engine,'model_enabled',return_value=True),patch.object(worker,'translate_events',side_effect=mock_run) as run:
+            response=self.client.post('/api/admin/translation-run',headers=self.headers)
+        self.assertEqual(response.status_code,202)
+        self.assertEqual(response.json()['run']['status'],'running')
+        run.assert_called_once_with(force=True)
+        state=self.client.get('/api/admin/translation-run').json()
+        self.assertFalse(state['busy'])
+        self.assertEqual(state['run']['status'],'succeeded')
+        self.assertEqual(state['run']['results']['zh']['count'],4)
+        self.assertEqual(state['run']['results']['en']['status'],'no_work')
+
+    def test_manual_translation_recovers_interrupted_run(self):
+        self.login()
+        translation_run.save({'status':'running','started':store.now()})
+        state=self.client.get('/api/admin/translation-run').json()
         self.assertFalse(state['busy'])
         self.assertEqual(state['run']['status'],'interrupted')
     def source(self,**kwargs):

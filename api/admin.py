@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from pathlib import Path
-from . import store, runtime, custom, analysis_run
+from . import store, runtime, custom, analysis_run, translation_run
 
 router=APIRouter()
 COOKIE='finboard_admin'
@@ -128,6 +128,26 @@ def start_analysis(background:BackgroundTasks,user=Depends(auth)):
         raise
     return {'busy':True,'run':state}
 
+@router.get('/api/admin/translation-run')
+def translation_status(response:Response,user=Depends(auth)):
+    response.headers['Cache-Control']='no-store'
+    return translation_run.status()
+
+@router.post('/api/admin/translation-run',status_code=202)
+def start_translation(background:BackgroundTasks,user=Depends(auth)):
+    from .engine import model_enabled
+    lock=translation_run.acquire()
+    if lock is None:raise HTTPException(409,'已有新闻翻译任务在运行。')
+    try:
+        if not model_enabled('translation'):raise HTTPException(422,'请先启用新闻翻译并保存完整的模型配置。')
+        state={'status':'running','started':store.now()}
+        translation_run.save(state)
+        background.add_task(translation_run.manual,lock,state)
+    except BaseException:
+        lock.close()
+        raise
+    return {'busy':True,'run':state}
+
 def view(config,db):
     from .catalog import registry, default_market_cards
     from .worker import tasks
@@ -170,6 +190,7 @@ def view(config,db):
         'alpaca':{'key_configured':bool(runtime.secret('alpaca_key',config)),'secret_configured':bool(runtime.secret('alpaca_secret',config))},
         'translation_ai':translation_model,
         'ai_status':dict(check) if check else None,'ai_status_en':dict(check_en) if check_en else None,
+        'translation_interval':int(store.setting(db,'translation_interval',5)),
         'translation_status':{k:ai_job.get(k) for k in ('checked','success','error','failures')},
         'translation_status_en':{k:en_job.get(k) for k in ('checked','success','error','failures')}}
 
@@ -179,6 +200,10 @@ def config_get(user=Depends(auth)):
 
 def apply_settings(data,config,db):
     changed=False
+    if 'translation_interval' in data:
+        interval=int(data['translation_interval'])
+        if interval<5 or interval>10080 or interval%5:raise ValueError('翻译频率须为 5 至 10080 分钟，且为 5 的倍数')
+        store.set_setting(db,'translation_interval',interval)
     if 'interval' in data:
         interval=int(data['interval'])
         if interval<5 or interval>10080 or interval%5:raise ValueError('检查频率须为 5 至 10080 分钟，且为 5 的倍数')
