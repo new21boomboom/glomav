@@ -156,7 +156,7 @@ function overview(d){
     const quote=cardQuote(item),p=item.points.at(-1),change=quote?.change??delta(item.points,item.unit,item.key);
     const state=quote?.status??(!p?'未取得':!item.fresh?'数据滞后':item.freq.includes('分钟')?'盘中':'最近收盘');
     const name=item.key==='nqintel'?localizeLabel(item.name).replace(/ · NQINTEL$/,''):crossLabels[item.key]||item.name;
-    return `<div class="cross-item"><b>${esc(name)}</b><strong class="${change.side>0?'pos':change.side<0?'neg':''}">${change.text}</strong><small>${state} · ${formatTime(quote?.stamp??p?.period)}</small></div>`;
+    return `<div class="cross-item"><b>${esc(name)}</b><strong class="mono">${fmt(quote?.value??p?.value)}</strong><small><span class="cross-change ${change.side>0?'pos':change.side<0?'neg':''}">${change.text}</span> · ${state} · ${formatTime(quote?.stamp??p?.period)}</small></div>`;
   }).join('');
   const calendar=(d.calendar||[]).slice(0,6);
   const calendarPanel=`<div class="aside-panel home-calendar"><div class="section-head"><h2>经济日历</h2><a class="source" href="#events">查看全部</a></div>${calendar.length?calendar.map(calendarRow).join(''):'<p class="empty">未来七天暂无已采集日程。</p>'}<small class="calendar-attribution"><a href="https://xoomar.com/markets/calendar" target="_blank" rel="noopener">Data: XOOMAR</a> · BEA、BLS 及各央行官方日程。</small></div>`;
