@@ -43,4 +43,4 @@
   .market-card summary .market-observation>b{font-size:11px}
   .market-card summary .market-collected{font-size:9px}
 }
-.cross-item strong{font-size:16px}.cross-item small{line-height:1.5}.cross-item .cross-change{font-weight:700}
+.cross-item strong{font-size:16px}.cross-item small{line-height:1.5}.cross-item .cross-change{font-weight:700}.cross-item .cross-unit{margin-left:4px;color:var(--muted);font-size:10px;font-weight:400}

@@ -31,7 +31,7 @@ for key in ('SPY','QQQ','SOXX','VGK','EWJ','GLD'):
 for key,name in [('spy_nav','标普 500 · SPY 净值'),('xsd_nav','美国半导体 · XSD 净值')]:
     add(key,name,'美国股市','美元','日净值','State Street','XNYS')
 add('hsi','恒生指数 · 月末','中国股市','点','月度','香港金管局')
-for key,name in [('us2','美国 2 年期国债'),('us10','美国 10 年期国债'),('real10','美国 10 年期实际利率')]:
+for key,name in [('us2','美国 2 年期国债收益率'),('us10','美国 10 年期国债收益率'),('real10','美国 10 年期实际利率')]:
     add(key,name,'利率','%','日度','美国财政部','USGOV')
 add('us10_2','美国国债 10Y–2Y 利差','利率','基点','日度','美国财政部','USGOV')
 add('ea_aaa10','欧元区 AAA 国债 · 10 年期即期收益率','利率','%','日度','欧洲央行')
