@@ -127,8 +127,9 @@ function sectorCard(s, narrative, old, historical=false, forecasts=[]){
     <div class="evidence"><h4>数据证据</h4>${(refs.length?refs:rows.slice(0,5)).map(p=>`<span>${link(p.url,p.name,false)} <b>${fmt(p.value)} ${esc(p.unit)}</b> <small>${formatTime(p.period)} · ${esc(p.source)}</small></span>`).join('')||'<span class="quiet">等候可用数据。</span>'}</div>
     </div></details>`;
 }
+function eventTitle(e){return isEnglish()?(e.title_en||e.title_zh||e.title):(e.title_zh||e.title);}
 function eventRows(items){
-  return items.map(e=>`<article class="event-row"><div>${chip(e.kind==='media'?'媒体线索':e.kind==='calendar'?'预定发布':'官方公告',e.kind==='official'?'up':'muted')}<small>${formatTime(e.stamp)}</small></div><div><strong>${link(e.url,isEnglish()?(e.title_en||e.title):(e.title_zh||'AI 翻译处理中'),false)}</strong><small>${esc(e.source)} · ${esc(e.topic)}</small></div></article>`).join('') || '<p class="empty">当前没有已采集的项目。</p>';
+  return items.map(e=>`<article class="event-row"><div>${chip(e.kind==='media'?'媒体线索':e.kind==='calendar'?'预定发布':'官方公告',e.kind==='official'?'up':'muted')}<small>${formatTime(e.stamp)}</small></div><div><strong>${link(e.url,eventTitle(e),false)}</strong><small>${esc(e.source)} · ${esc(e.topic)}</small></div></article>`).join('') || '<p class="empty">当前没有已采集的项目。</p>';
 }
 function calendarRow(e){
   const expectedKnown=!!e.forecast&&!!e.forecast_seen&&!!e.stamp&&new Date(e.forecast_seen)<=new Date(e.stamp);
@@ -136,7 +137,7 @@ function calendarRow(e){
   const forecastValue=Number(e.forecast),actualValue=Number(e.actual);
   if(expectedKnown&&e.actual!=null&&Number.isFinite(forecastValue)&&Number.isFinite(actualValue))values.push(['预期差',`${actualValue-forecastValue>0?'+':''}${(actualValue-forecastValue).toLocaleString('zh-CN',{maximumFractionDigits:4})}`]);
   const sources=(e.source_urls||[]).map(s=>link(s.url,s.name,false)).join(' · ')||esc((e.sources||[e.source]).join(' · '));
-  const title=isEnglish()?(e.title_en||e.title_zh||e.title):(e.title_zh||e.title);
+  const title=eventTitle(e);
   return `<article class="home-calendar-row"><time>${formatTime(e.stamp)}</time><div><b>${esc(title)}</b><small>${sources} · ${esc(e.topic)}</small>${values.length?`<div class="calendar-values">${values.map(([label,value])=>`<span>${localizeLabel(label)} <strong>${esc(value)}${e.unit?` ${esc(e.unit)}`:''}</strong></span>`).join('')}</div>`:''}</div></article>`;
 }
 function overview(d){
