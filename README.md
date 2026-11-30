@@ -147,3 +147,7 @@ node --check static/board.js
 ### 开发检查
 
 安装 requirements-dev.txt 后，在临时 FINBOARD_DB 路径初始化 store.init() 并运行 unittest discover。新增管理测试使用独立临时数据库，不会修改线上账号或密钥；其余模型调用测试使用模拟响应。前端检查运行 node --check static/board.js 和 node --check static/admin.js。
+
+## 许可证
+
+项目代码采用 [MIT 许可证](LICENSE)。第三方行情、新闻、数据和嵌入组件仍受各自提供方的授权及使用条款约束；项目许可证不授予这些内容的再分发权。
