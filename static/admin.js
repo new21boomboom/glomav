@@ -1,4 +1,4 @@
-import {lang,isEnglish,setLanguage,localizeAdminText,localizeAdminTree} from './i18n.js?v=translation-controls-2';
+import {lang,isEnglish,setLanguage,localizeAdminText,localizeAdminTree} from './i18n.js?v=translation-controls-3';
 const $=id=>document.getElementById(id);
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const date=value=>{if(!value)return '—';const locale=isEnglish()?'en-US':'zh-CN';const dateOnly=/^\d{4}-\d{2}-\d{2}$/.test(value);const parsed=dateOnly?(()=>{const [y,m,d]=value.split('-').map(Number);return new Date(y,m-1,d);})():new Date(value);return new Intl.DateTimeFormat(locale,{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(parsed);};
@@ -226,7 +226,7 @@ $('content').addEventListener('input',e=>{if(e.target.matches('[data-ticker-sear
 $('close-source').addEventListener('click',()=>{if(!working)$('source-dialog').close();});
 $('source-editor').addEventListener('submit',e=>{e.preventDefault();busy(e.target,async()=>{await send(editing?'sources/'+editing:'sources',customData(),editing?'PUT':'POST');$('source-dialog').close();await reload();notice('数据源已保存。启用后将在下一轮采集时执行。');});});
 $('source-editor').addEventListener('click',e=>{if(!e.target.closest('[data-preview]'))return;busy($('custom-form'),async()=>{$('source-preview').textContent='正在请求接口并解析…';const result=await send('sources/preview',customData());$('source-preview').innerHTML='<h3>解析成功 · '+result.count+' 条记录</h3><table><thead><tr><th>时间</th><th>数值</th></tr></thead><tbody>'+result.points.map(p=>'<tr><td>'+esc(p.period)+'</td><td>'+esc(p.value)+'</td></tr>').join('')+'</tbody></table><p class="help">预览未写入正式数据。</p>';localizeAdminTree($('source-preview'));});});
-function applyAdminLanguage(){document.documentElement.lang=isEnglish()?'en':'zh-CN';document.title=isEnglish()?'Admin Console · GloMAV':'管理后台 · GloMAV';$('language-switch').value=lang;localizeAdminTree(document.body);}
+function applyAdminLanguage(){document.documentElement.lang=isEnglish()?'en':'zh-CN';document.title=isEnglish()?'Admin Console · GloMAV':'管理后台 · GloMAV';$('language-switch').value=lang;document.querySelector('.language-picker span').textContent=isEnglish()?'Language':'语言';document.querySelector('.language-picker select').setAttribute('aria-label',isEnglish()?'Language':'语言');localizeAdminTree(document.body);}
 $('language-switch').addEventListener('change',()=>{setLanguage($('language-switch').value);applyAdminLanguage();if(config)render();});
 applyAdminLanguage();
 try{await enter(await api('session'));}catch(error){showLogin();if(!error.message.includes('登录'))$('login-message').textContent=localizeAdminText(error.message);}
