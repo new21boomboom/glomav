@@ -260,6 +260,28 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(items[0][4:6], ('media', '美国与全球市场'))
         self.assertEqual(sum(item[5]=='AI 与科技产业' for item in items),2)
 
+    def test_bond_feeds(self):
+        import datetime as dt
+        from unittest.mock import Mock, patch
+        from api import feeds
+        from api.catalog import SERIES
+        today=dt.date.today()
+        prior=today-dt.timedelta(days=1)
+        response=Mock(url=feeds.TREAS,content=f'''<feed>
+          <properties><NEW_DATE>{prior}</NEW_DATE><BC_2YEAR>4.75</BC_2YEAR></properties>
+          <properties><NEW_DATE>{today}</NEW_DATE><BC_2YEAR>4.70</BC_2YEAR><BC_10YEAR>4.45</BC_10YEAR></properties>
+        </feed>'''.encode())
+        with patch.object(feeds,'get',return_value=response):
+            rows,_=feeds.treasury(False)
+        self.assertEqual({r[:3] for r in rows if r[0]=='us10_2'},{('us10_2',str(today),-25)})
+        response=Mock(url='https://data-api.ecb.europa.eu/',text='TIME_PERIOD,OBS_VALUE\n'+
+                      '\n'.join(f'{today-dt.timedelta(days=i)},3.25' for i in range(60)))
+        with patch.object(feeds,'get',return_value=response):
+            rows,_=feeds.ecb_bond_yield()
+        self.assertEqual(len(rows),60)
+        self.assertEqual(rows[0][:3],('ea_aaa10',str(today),3.25))
+        self.assertEqual({SERIES[key].group for key in ('us10_2','ea_aaa10','hy_oas')},{'利率'})
+
     def test_fred_collects_nasdaq_ai_and_robotics_indices(self):
         from unittest.mock import patch
         from api import feeds
@@ -268,8 +290,8 @@ class RuleTests(unittest.TestCase):
             text='DATE,VALUE\n2026-11-26,100\n2026-11-27,101\n'
         with patch.object(feeds,'get',return_value=Response()) as request:
             rows,_=feeds.fred()
-        self.assertEqual({row[0] for row in rows},{'dollar','vix','hy_oas','nqintel','nqrobo'})
-        self.assertEqual(request.call_count,5)
+        self.assertEqual({row[0] for row in rows},{'dollar','hy_oas','nqintel','nqrobo'})
+        self.assertEqual(request.call_count,4)
         self.assertIn('NASDAQNQINTEL',[call.kwargs['params']['id'] for call in request.call_args_list])
         self.assertIn('NASDAQNQROBO',[call.kwargs['params']['id'] for call in request.call_args_list])
 

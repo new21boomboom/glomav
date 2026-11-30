@@ -3,10 +3,10 @@ import datetime as dt
 import hashlib, hmac, json, secrets, sqlite3
 import requests
 from urllib.parse import urlsplit
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from pathlib import Path
-from . import store, runtime, custom
+from . import store, runtime, custom, analysis_run
 
 router=APIRouter()
 COOKIE='finboard_admin'
@@ -106,8 +106,30 @@ def logout(response:Response,user=Depends(auth)):
     response.delete_cookie(COOKIE,path='/')
     return {'ok':True}
 
+@router.get('/api/admin/analysis-run')
+def analysis_status(response:Response,user=Depends(auth)):
+    response.headers['Cache-Control']='no-store'
+    state=analysis_run.status()
+    state['checks']={lang:dict(row) if row else None for lang,row in analysis_run.latest_checks().items()}
+    return state
+
+@router.post('/api/admin/analysis-run',status_code=202)
+def start_analysis(background:BackgroundTasks,user=Depends(auth)):
+    from .engine import model_enabled
+    lock=analysis_run.acquire()
+    if lock is None:raise HTTPException(409,'已有研判任务在运行。')
+    try:
+        if not model_enabled():raise HTTPException(422,'请先启用 AI 研判并保存完整的模型配置。')
+        state={'status':'running','started':store.now()}
+        analysis_run.save(state)
+        background.add_task(analysis_run.manual,lock,state)
+    except BaseException:
+        lock.close()
+        raise
+    return {'busy':True,'run':state}
+
 def view(config,db):
-    from .catalog import registry
+    from .catalog import registry, default_market_cards
     from .worker import tasks
     from .engine import SECTORS
     model=runtime.model(config,'research')
@@ -132,11 +154,17 @@ def view(config,db):
     en_job=last.get('event_translation_en',{})
     check=db.execute("SELECT stamp,status,detail FROM checks WHERE lang='zh' ORDER BY id DESC LIMIT 1").fetchone()
     check_en=db.execute("SELECT stamp,status,detail FROM checks WHERE lang='en' ORDER BY id DESC LIMIT 1").fetchone()
+    definitions=registry(db,config)
+    market_defaults=default_market_cards(definitions)
+    market_layout={group:[key for key in keys if key in market_defaults[group]]
+                   for group,keys in config.get('market_cards',{}).items() if group in market_defaults}
     return {'interval':int(store.setting(db,'interval',30)),'ai':model,
         'prompts':{**{key:runtime.prompt(key,config) for key in runtime.PROMPT_DEFAULTS},'research':runtime.prompt('research_zh',config),'translation':runtime.prompt('translation_zh',config)},
-        'defaults':{'prompts':runtime.PROMPT_DEFAULTS,'tickers':runtime.DEFAULT_TICKERS},
+        'defaults':{'prompts':runtime.PROMPT_DEFAULTS,'tickers':runtime.DEFAULT_TICKERS,'cross_market':runtime.DEFAULT_CROSS_MARKET,'market_cards':market_defaults},
         'tickers':config.get('tickers',runtime.DEFAULT_TICKERS),
-        'series':[{'key':key,'name':s.name,'group':s.group,'unit':s.unit} for key,s in registry(db,config).items()],
+        'cross_market':config.get('cross_market',runtime.DEFAULT_CROSS_MARKET),
+        'market_cards':market_layout,
+        'series':[{'key':key,'name':s.name,'group':s.group,'unit':s.unit} for key,s in definitions.items()],
         'sources':sources,'custom_sources':customs,'groups':list(custom.MARKET_GROUP_ORDER),
         'sectors':[{'key':s.key,'name':s.name} for s in SECTORS],
         'alpaca':{'key_configured':bool(runtime.secret('alpaca_key',config)),'secret_configured':bool(runtime.secret('alpaca_secret',config))},
@@ -194,11 +222,32 @@ def apply_settings(data,config,db):
                 config.setdefault('prompts',{})[key]=text
                 if key=='research_zh':config['prompts']['research']=text
                 if key=='translation_zh':config['prompts']['translation']=text
-    if 'tickers' in data:
+    if 'tickers' in data or 'cross_market' in data:
         from .catalog import registry
-        keys=data['tickers'];available=registry(db,config)
-        if not isinstance(keys,list) or len(keys)>100 or len(set(keys))!=len(keys) or any(key not in available for key in keys):raise ValueError('图卡列表含无效或重复指标')
-        config['tickers']=keys
+        available=registry(db,config)
+        for field in ('tickers','cross_market'):
+            if field not in data:continue
+            keys=data[field]
+            if (not isinstance(keys,list) or len(keys)>100
+                or any(not isinstance(key,str) or key not in available for key in keys)
+                or len(set(keys))!=len(keys)):raise ValueError('图卡列表含无效或重复指标')
+            config[field]=keys
+    if 'market_cards' in data:
+        from .catalog import registry, default_market_cards
+        defaults=default_market_cards(registry(db,config))
+        updates=data['market_cards']
+        if not isinstance(updates,dict) or any(group not in defaults for group in updates):
+            raise ValueError('市场卡片分组无效')
+        layout=config.setdefault('market_cards',{})
+        for group,keys in updates.items():
+            if keys is None:
+                layout.pop(group,None)
+                continue
+            if (not isinstance(keys,list) or len(keys)>len(defaults[group])
+                or any(not isinstance(key,str) or key not in defaults[group] for key in keys)
+                or len(set(keys))!=len(keys)):
+                raise ValueError('图卡列表含无效或重复指标')
+            layout[group]=keys
     if 'sources' in data:
         from .worker import tasks
         allowed={task.key for task in tasks(config) if not task.key.startswith('custom_')}

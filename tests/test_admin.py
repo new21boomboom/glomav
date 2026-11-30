@@ -3,7 +3,7 @@ import json, os, tempfile, unittest
 import requests
 from unittest.mock import patch, Mock
 from fastapi.testclient import TestClient
-from api import store, runtime, custom, engine
+from api import store, runtime, custom, engine, analysis_run
 from api.web import app
 
 class AdminTests(unittest.TestCase):
@@ -20,6 +20,49 @@ class AdminTests(unittest.TestCase):
         self.headers['X-CSRF-Token']=result.json()['csrf']
         return result
     def save(self,data):return self.client.put('/api/admin/config',json=data,headers=self.headers)
+
+    def test_manual_analysis_requires_auth_and_csrf(self):
+        path='/api/admin/analysis-run'
+        self.assertEqual(self.client.get(path).status_code,401)
+        self.assertEqual(self.client.post(path).status_code,401)
+        self.login()
+        self.assertEqual(self.client.post(path,headers={'Origin':'http://testserver'}).status_code,403)
+        with patch.object(engine,'model_enabled',return_value=False):
+            self.assertEqual(self.client.post(path,headers=self.headers).status_code,422)
+        self.assertFalse(self.client.get(path).json()['busy'])
+
+    def test_manual_analysis_blocks_overlap_and_reports_partial_failure(self):
+        path='/api/admin/analysis-run'
+        self.login()
+        with analysis_run.acquire():
+            self.assertTrue(self.client.get(path).json()['busy'])
+            self.assertEqual(self.client.post(path,headers=self.headers).status_code,409)
+
+        def mock_run(force):
+            self.assertTrue(force)
+            self.assertIsNone(analysis_run.acquire())
+            analysis_run.scheduled()
+            with store.session() as db:
+                db.executemany('INSERT INTO checks(stamp,status,detail,lang) VALUES(?,?,?,?)',[
+                    (store.now(),'ai',None,'zh'),(store.now(),'ai_error','Test provider error','en')])
+
+        with patch.object(engine,'model_enabled',return_value=True),patch.object(engine,'analyse_both',side_effect=mock_run) as run:
+            result=self.client.post(path,headers=self.headers)
+        self.assertEqual(result.status_code,202)
+        self.assertEqual(result.json()['run']['status'],'running')
+        run.assert_called_once_with(force=True)
+        state=self.client.get(path).json()
+        self.assertFalse(state['busy'])
+        self.assertEqual(state['run']['status'],'partial')
+        self.assertEqual(state['run']['results']['zh']['status'],'ai')
+        self.assertEqual(state['checks']['en']['detail'],'Test provider error')
+
+    def test_manual_analysis_recovers_interrupted_run(self):
+        self.login()
+        analysis_run.save({'status':'running','started':store.now()})
+        state=self.client.get('/api/admin/analysis-run').json()
+        self.assertFalse(state['busy'])
+        self.assertEqual(state['run']['status'],'interrupted')
     def source(self,**kwargs):
         return {'name':'自定义测试指标','url':'https://quotes.example/history','records_path':'data','date_path':'date','value_path':'close','group':'美国股市','unit':'点','freq':'日线','interval':60,'date_format':'iso','params':{},'auth_type':'none','auth_name':'','enabled':True,'sectors':['us'],'fresh_days':6,**kwargs}
 
@@ -58,7 +101,7 @@ class AdminTests(unittest.TestCase):
         self.assertEqual(result['total'],1)
         self.assertEqual(result['page'][0]['title_en'],'Translation 24')
 
-    def test_compact_reports_preserve_full_detail(self):
+    def test_overview_is_compact_without_changing_report_detail(self):
         seen=store.now()
         sector={'id':'us','primary':'sp500','point':{'id':42,'value':5000},
                 'frames':{'short':{'side':1,'upper':5010},'swing':{'side':0}},'evidence':{'sp500':{'id':42}}}
@@ -70,6 +113,14 @@ class AdminTests(unittest.TestCase):
                     db.execute('INSERT INTO reports(stamp,mode,snapshot,narrative,lang) VALUES(?,?,?,?,?)',
                                (seen,mode,json.dumps(full),json.dumps(narrative),lang))
         for lang in ('zh','en'):
+            with patch('api.engine.news.window_events',side_effect=AssertionError('overview needs no news window')):
+                result=self.client.get('/api/overview',params={'lang':lang}).json()
+            self.assertNotIn('events',result)
+            self.assertEqual(set(result['snapshot']),{'sectors','version'})
+            self.assertEqual(result['latest']['snapshot']['sectors'][0]['point'],{'id':42})
+            self.assertEqual(result['previous']['snapshot']['sectors'][0]['frames']['short'],{'side':1})
+            self.assertEqual(result['latest']['narrative'],{'us':{'thesis':'Keep the thesis','refs':[42]}})
+            self.assertEqual(set(result['last_ai']),{'stamp','ai_forecasts'})
             report_id=2 if lang=='zh' else 4
             detail=self.client.get(f'/api/reports/{report_id}',params={'lang':lang}).json()
             self.assertEqual(detail['snapshot'],full)
@@ -265,6 +316,29 @@ class AdminTests(unittest.TestCase):
         with patch.object(engine.dt,'datetime',FrozenDateTime), patch('api.engine.snapshot',side_effect=AssertionError('must wait for the full interval')):
             engine.analyse(lang='en')
 
+    def test_compact_market_preserves_chart_history_and_quote(self):
+        today=dt.datetime.now(store.UTC).date()
+        url='https://example.com/prices'
+        with store.session() as db:
+            for i in range(65):
+                store.put(db,'btc',(today-dt.timedelta(days=65-i)).isoformat(),100+i,url)
+            store.put(db,'btc_5m',store.now(),165,url)
+        for lang in ('zh','en'):
+            full={s['key']:s for s in self.client.get('/api/market',params={'lang':lang}).json()['series']}
+            compact={s['key']:s for s in self.client.get('/api/market',params={'lang':lang,'compact':True}).json()['series']}
+            self.assertEqual(list(compact),[k for k in full if k not in ('btc_5m','eth_5m')])
+            points=full['btc']['points']
+            card=compact['btc']
+            self.assertEqual(len(card['values']),60)
+            self.assertEqual(card['values'],[p['value'] for p in points])
+            self.assertEqual(card['periods'],[p['period'] for p in points[-12:]])
+            self.assertEqual(card['last'],{k:points[-1][k] for k in ('url','seen','published')})
+            self.assertEqual(card['quote'],full['btc']['quote'])
+            self.assertEqual(card['quote']['value'],165)
+            self.assertNotIn('points',card)
+            self.assertEqual(compact['eth']['values'],[])
+            self.assertIsNone(compact['eth']['last'])
+
     def test_ticker_selection_order_and_no_public_job_status(self):
         self.login();self.assertEqual(self.save({'tickers':['vix','real10','csi300']}).status_code,200)
         result=self.client.get('/api/overview').json()
@@ -273,6 +347,50 @@ class AdminTests(unittest.TestCase):
         self.assertNotIn('jobs',self.client.get('/api/market').json())
         self.assertEqual(self.save({'tickers':['missing']}).status_code,422)
         self.assertEqual(self.save({'tickers':['vix','vix']}).status_code,422)
+
+    def test_market_card_layout_is_saved_per_group(self):
+        self.assertEqual(self.save({'market_cards':{'利率':[]}}).status_code,401)
+        self.login()
+        config=self.client.get('/api/admin/config').json()
+        self.assertEqual(config['market_cards'],{})
+        defaults=config['defaults']['market_cards']
+        self.assertEqual(defaults['利率'][:3],['us2','us10','real10'])
+        self.assertNotIn('btc_5m',defaults['加密货币'])
+        def keys(group,lang='zh'):
+            result=self.client.get('/api/market',params={'compact':True,'lang':lang}).json()
+            return [s['key'] for s in result['series'] if s['group']==group]
+        self.assertEqual(keys('利率'),defaults['利率'])
+        for invalid in ([],{'missing':[]},{'利率':['btc']},{'利率':['us2','us2']},{'利率':[{}]},{'加密货币':['btc_5m']}):
+            self.assertEqual(self.save({'market_cards':invalid}).status_code,422)
+        self.assertEqual(self.save({'market_cards':{'利率':['us10','us2']}}).status_code,200)
+        self.assertEqual(self.save({'market_cards':{'能源':[]}}).status_code,200)
+        for lang in ('zh','en'):
+            self.assertEqual(keys('利率',lang),['us10','us2'])
+            self.assertEqual(keys('能源',lang),[])
+        config=self.client.get('/api/admin/config').json()
+        self.assertEqual(config['market_cards'],{'利率':['us10','us2'],'能源':[]})
+        self.assertEqual(config['tickers'],runtime.DEFAULT_TICKERS)
+        self.assertEqual(config['cross_market'],runtime.DEFAULT_CROSS_MARKET)
+        self.assertEqual(self.save({'market_cards':{'利率':None}}).status_code,200)
+        self.assertEqual(keys('利率'),defaults['利率'])
+        self.assertEqual(keys('能源'),[])
+
+    def test_cross_market_layout_is_independent_and_can_be_empty(self):
+        self.login()
+        config=self.client.get('/api/admin/config').json()
+        self.assertEqual(config['cross_market'],runtime.DEFAULT_CROSS_MARKET)
+        self.assertEqual(config['defaults']['cross_market'],runtime.DEFAULT_CROSS_MARKET)
+        keys=['hy_oas','nqintel','vix']
+        self.assertEqual(self.save({'cross_market':keys}).status_code,200)
+        for invalid in (['missing'],['vix','vix'],[{}],'vix'):
+            self.assertEqual(self.save({'cross_market':invalid}).status_code,422)
+        self.assertEqual(self.client.get('/api/admin/config').json()['cross_market'],keys)
+        for lang in ('zh','en'):
+            result=self.client.get('/api/overview',params={'lang':lang}).json()
+            self.assertEqual(list(result['cross_market']),keys)
+            self.assertEqual([x['key'] for x in result['tickers']],runtime.DEFAULT_TICKERS)
+        self.assertEqual(self.save({'cross_market':[]}).status_code,200)
+        self.assertEqual(self.client.get('/api/overview').json()['cross_market'],{})
 
     def test_prompt_and_ai_revision_reach_worker(self):
         self.login()

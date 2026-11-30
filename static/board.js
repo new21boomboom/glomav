@@ -1,5 +1,5 @@
 import {heatmaps, initHeatmaps} from './heatmaps.js?v=4';
-import {lang, isEnglish, setLanguage, localizeHtml, localizeLabel} from './i18n.js?v=15';
+import {lang, isEnglish, setLanguage, localizeHtml, localizeLabel} from './i18n.js?v=bond-data-1';
 
 const el = (id) => document.getElementById(id);
 const main = el('main');
@@ -50,6 +50,7 @@ const glossary = () => {
 };
 let current = null, generation=0, reportRequest=0, cache=null, historyBefore=null, historyDate="";
 let stopHeatmaps;
+let marketSeries=new Map();
 let eventSource=[],eventFilter='all',eventSearch='',eventTotal=0,eventRequest=0,eventSearchTimer;
 
 async function api(path, options) {
@@ -63,7 +64,8 @@ function delta(points, unit, key=''){
   if(points.length<2) return {text:'—',side:0};
   const a=points.at(-1).value,b=points.at(-2).value;
   if(['fed_hike_prob','fed_cut_prob'].includes(key))return {text:`${signed(a-b,1)} 个百分点`,side:Math.sign(a-b)};
-  if(['us2','us10','real10','cn10','hy_oas'].includes(key))return {text:`${signed((a-b)*100,1)} bp`,side:Math.sign(a-b)};
+  if(key==='us10_2')return {text:`${signed(a-b,1)} bp`,side:Math.sign(a-b)};
+  if(['us2','us10','real10','cn10','hy_oas','ea_aaa10'].includes(key))return {text:`${signed((a-b)*100,1)} bp`,side:Math.sign(a-b)};
   return {text:b===0?'—':`${signed((a/b-1)*100)}%`,side:Math.sign(a-b)};
 }
 function spark(points, side){
@@ -152,7 +154,8 @@ function overview(d){
   const crossMarket=Object.values(d.cross_market||{}).map(item=>{
     const quote=cardQuote(item),p=item.points.at(-1),change=quote?.change??delta(item.points,item.unit,item.key);
     const state=quote?.status??(!p?'未取得':!item.fresh?'数据滞后':item.freq.includes('分钟')?'盘中':'最近收盘');
-    return `<div class="cross-item"><b>${esc(crossLabels[item.key]||item.name)}</b><strong class="${change.side>0?'pos':change.side<0?'neg':''}">${change.text}</strong><small>${state} · ${formatTime(quote?.stamp??p?.period)}</small></div>`;
+    const name=item.key==='nqintel'?localizeLabel(item.name).replace(/ · NQINTEL$/,''):crossLabels[item.key]||item.name;
+    return `<div class="cross-item"><b>${esc(name)}</b><strong class="${change.side>0?'pos':change.side<0?'neg':''}">${change.text}</strong><small>${state} · ${formatTime(quote?.stamp??p?.period)}</small></div>`;
   }).join('');
   const calendar=(d.calendar||[]).slice(0,6);
   const calendarPanel=`<div class="aside-panel home-calendar"><div class="section-head"><h2>经济日历</h2><a class="source" href="#events">查看全部</a></div>${calendar.length?calendar.map(calendarRow).join(''):'<p class="empty">未来七天暂无已采集日程。</p>'}<small class="calendar-attribution"><a href="https://xoomar.com/markets/calendar" target="_blank" rel="noopener">Data: XOOMAR</a> · BEA、BLS 及各央行官方日程。</small></div>`;
@@ -170,6 +173,12 @@ function marketCard(s){
   const d=quote?.change??delta(s.points,s.unit,s.key);
   const trendClass=d.side>0?'up':d.side<0?'down':'flat';
   const state=!p?'未取得':!s.fresh?'数据滞后':s.clock?.state==='休市'?'最近收盘':s.freq.includes('分钟')&&s.clock?.state==='交易中'?'盘中':'已更新';
+  const badge=quote?.status??(p?(s.fresh?s.clock.state:'数据滞后'):'未取得');
+  const titleSource=quote?`${esc(quote.source)} · ${esc(s.freq)}`:`${esc(s.source)} · ${esc(s.freq)}`;
+  return `<details class="market-card" data-market-key="${esc(s.key)}"><summary><span><b>${esc(s.name)}</b><small>${titleSource}</small></span>${chip(badge,(quote?.fresh??s.fresh)?trendClass:'muted')}<strong class="mono">${fmt(quote?.value??p?.value)}<small>${esc(s.unit)}</small></strong>${spark(s.points,d.side)}<small class="market-observation"><b class="${d.side>0?'pos':d.side<0?'neg':''}">${d.text}</b><span class="market-period-status">${formatTime(quote?.stamp??p?.period)}${quote?'':` · ${state}`}</span><span class="market-collected">采集 ${formatTime(quote?.seen??p?.seen)}</span></small></summary><div class="market-more"></div></details>`;
+}
+function marketDetail(s){
+  const quote=cardQuote(s),p=s.points.at(-1);
   const quoteInfo=quote?`<p>${link(quote.url,'报价来源',false)} · ${formatTime(quote.stamp)}</p>`:'';
   const publicationNote={
     wti:'EIA 现货基准按周发布日度数据。',
@@ -182,28 +191,34 @@ function marketCard(s){
   const note=cpiGap?'因缺少 2025 年 10 月基期，BLS 未公布 2026 年 10 月同比。':publicationNote;
   const scheduleNote=note?`<p class="quiet">${esc(note)}</p>`:'';
   const history=p?`<p>${link(p.url,'原始来源')} · ${esc(s.freq)} · 数据期 ${formatTime(p.period)} · 采集 ${formatTime(p.seen)}${p.published?` · 发布 ${formatTime(p.published)}`:''}</p><table><thead><tr><th>数据期</th><th>值</th></tr></thead><tbody>${s.points.slice(-12).reverse().map(x=>`<tr><td>${formatTime(x.period)}</td><td class="mono">${fmt(x.value)}</td></tr>`).join('')}</tbody></table>`:'';
-  const badge=quote?.status??(p?(s.fresh?s.clock.state:'数据滞后'):'未取得');
-  const titleSource=quote?`${esc(quote.source)} · ${esc(s.freq)}`:`${esc(s.source)} · ${esc(s.freq)}`;
-  return `<details class="market-card" data-market-key="${esc(s.key)}"><summary><span><b>${esc(s.name)}</b><small>${titleSource}</small></span>${chip(badge,(quote?.fresh??s.fresh)?trendClass:'muted')}<strong class="mono">${fmt(quote?.value??p?.value)}<small>${esc(s.unit)}</small></strong>${spark(s.points,d.side)}<small class="market-observation"><b class="${d.side>0?'pos':d.side<0?'neg':''}">${d.text}</b><span class="market-period-status">${formatTime(quote?.stamp??p?.period)}${quote?'':` · ${state}`}</span><span class="market-collected">采集 ${formatTime(quote?.seen??p?.seen)}</span></small></summary><div class="market-more">${quoteInfo}${scheduleNote}${history||(!quote?'等待首条有效记录。':'')}</div></details>`;
+  return `${quoteInfo}${scheduleNote}${history||(!quote?'等待首条有效记录。':'')}`;
+}
+function renderMarketDetail(card){
+  const detail=card.querySelector('.market-more');
+  const series=marketSeries.get(card.dataset.marketKey);
+  if(!detail||!series||detail.dataset.loaded)return;
+  detail.innerHTML=localizeHtml(marketDetail(series));
+  detail.dataset.loaded='true';
 }
 function market(d){
   // The 5-minute crypto series supply quotes for their daily cards.
-  const visibleSeries = d.series.filter(series=>!['btc_5m','eth_5m'].includes(series.key));
-  const groupOrder=['美国股市','中国股市','全球股市','利率','贵金属','外汇','能源','加密货币','宏观'];
-  const groups=[...new Set(visibleSeries.map(s=>s.group))].sort((a,b)=>(groupOrder.indexOf(a)<0?groupOrder.length:groupOrder.indexOf(a))-(groupOrder.indexOf(b)<0?groupOrder.length:groupOrder.indexOf(b)));
-  const seriesInGroup=g=>visibleSeries.filter(s=>s.group===g).map((series,index)=>({series,index})).sort((a,b)=>{
-    if(g==='能源'){
-      const priority=['wti_futures','brent_futures','wti','brent','oilstock'];
-      const rank=key=>priority.includes(key)?priority.indexOf(key):priority.length;
-      return rank(a.series.key)-rank(b.series.key)||a.index-b.index;
-    }
-    if(g!=='宏观')return a.index-b.index;
-    const rank=({US:0,OTHER:1,CN:2});
-    const bucket=name=>name.startsWith('美国')?'US':name.startsWith('中国')?'CN':'OTHER';
-    return rank[bucket(a.series.name)]-rank[bucket(b.series.name)]||a.index-b.index;
-  }).map(({series})=>series);
-  return `${heading('资产与指标','市场与宏观','优先显示最新可用报价，报价可能延迟。其余指标按来源公布时间更新。')}<div class="filters" aria-label="按领域筛选"><button class="selected" data-group="all">全部</button>${groups.map(g=>`<button data-group="${esc(g)}">${esc(g)}</button>`).join('')}</div>
-  ${groups.map(g=>`<section class="market-section" data-market-group="${esc(g)}"><h2>${esc(g)}</h2><div class="market-grid">${seriesInGroup(g).map(marketCard).join('')}</div></section>`).join('')}
+  const visibleSeries = d.series.filter(series=>!['btc_5m','eth_5m'].includes(series.key)).map(series=>{
+    if(!series.values)return series;
+    const {values,periods,last}=series;
+    const offset=values.length-periods.length;
+    const points=values.map((value,index)=>({value,period:periods[index-offset]}));
+    if(points.length)Object.assign(points.at(-1),last);
+    return {...series,points};
+  });
+  marketSeries=new Map(visibleSeries.map(series=>[series.key,series]));
+  const groups=new Map();
+  for(const series of visibleSeries){
+    if(!groups.has(series.group))groups.set(series.group,[]);
+    groups.get(series.group).push(series);
+  }
+  const groupLabel=g=>g==='利率'?(isEnglish()?'Bonds':'债券'):g;
+  return `${heading('资产与指标','市场与宏观','优先显示最新可用报价，报价可能延迟。其余指标按来源公布时间更新。')}<div class="filters" aria-label="按领域筛选"><button class="selected" data-group="all">全部</button>${[...groups.keys()].map(g=>`<button data-group="${esc(g)}">${esc(groupLabel(g))}</button>`).join('')}</div>
+  ${[...groups].map(([g,series])=>`<section class="market-section" data-market-group="${esc(g)}"><h2>${esc(groupLabel(g))}</h2><div class="market-grid">${series.map(marketCard).join('')}</div></section>`).join('')||(isEnglish()?'<p class="empty">No market cards to display.</p>':'<p class="empty">暂无显示的市场卡片。</p>')}
   `;
 }
 function directionalSummary(text, marks=[], extraClass=''){
@@ -329,7 +344,7 @@ async function load(refresh=false){
   if(!refresh)main.setAttribute('aria-busy','true');
   document.querySelectorAll('nav a').forEach(a=>a.getAttribute('href')===`#${route}`?a.setAttribute('aria-current','page'):a.removeAttribute('aria-current'));
   try{
-    const path=['events','reports'].includes(route)?`${route}?compact=true`:route;
+    const path=['market','events','reports'].includes(route)?`${route}?compact=true`:route;
     const d=route==='history'||route==='heatmaps'?null:await api(path);if(id!==generation)return;
     if(route==='overview')cache=d;
     const open=refresh?[...main.querySelectorAll('.sector[open]')].map(x=>x.dataset.sector):[];
@@ -339,7 +354,7 @@ async function load(refresh=false){
     const renderer=route==='heatmaps'?()=>heatmaps(lang):({overview,market,heatmaps,reports,history:historyPage}[route]||events);
     main.innerHTML=localizeHtml(renderer(d));
     if(open.length)main.querySelectorAll('.sector').forEach(x=>{x.open=open.includes(x.dataset.sector);});
-    if(marketOpen.size)main.querySelectorAll('details[data-market-key]').forEach(x=>{x.open=marketOpen.has(x.dataset.marketKey);});
+    if(marketOpen.size)main.querySelectorAll('details[data-market-key]').forEach(x=>{if(marketOpen.has(x.dataset.marketKey)){renderMarketDetail(x);x.open=true;}});
     if(marketGroup)main.querySelectorAll('[data-group]').forEach(x=>{if(x.dataset.group===marketGroup)x.click();});
     if(route==='reports'&&d.history.length)selectReport(d.history[0].id);if(route==='history')fetchHistory();
     if(route==='events')renderEventList();
@@ -353,6 +368,7 @@ async function load(refresh=false){
   finally{if(id===generation)main.setAttribute('aria-busy','false');}
 }
 main.addEventListener('toggle',(e)=>{
+  if(e.target.matches('details[data-market-key][open]'))renderMarketDetail(e.target);
   if(e.target.matches('details[data-report-events][open]')){
     const body=e.target.lastElementChild, items=reportEventLists.get(e.target.dataset.reportEvents);
     if(items&&!body.hasChildNodes())body.innerHTML=localizeHtml(eventRows(items));

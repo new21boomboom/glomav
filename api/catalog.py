@@ -33,8 +33,10 @@ for key,name in [('spy_nav','标普 500 · SPY 净值'),('xsd_nav','美国半导
 add('hsi','恒生指数 · 月末','中国股市','点','月度','香港金管局')
 for key,name in [('us2','美国 2 年期国债'),('us10','美国 10 年期国债'),('real10','美国 10 年期实际利率')]:
     add(key,name,'利率','%','日度','美国财政部','USGOV')
+add('us10_2','美国国债 10Y–2Y 利差','利率','基点','日度','美国财政部','USGOV')
+add('ea_aaa10','欧元区 AAA 国债 · 10 年期即期收益率','利率','%','日度','欧洲央行')
 for key,name in [('fed_hike_prob','美联储会议加息概率'),('fed_cut_prob','美联储会议降息概率')]:
-    add(key,name,'利率','%','日度','亚特兰大联储 MPT')
+    add(key,name,'宏观','%','日度','亚特兰大联储 MPT')
 for key,name in [('eurusd','欧元 / 美元'),('usdcny','美元 / 人民币'),('usdjpy','美元 / 日元')]:
     add(key,name,'外汇','汇率','日度参考价','欧洲央行','ECB')
 for key,name in [('wti','WTI 现货 · 日度基准'),('brent','Brent 现货 · 日度基准'),('oilstock','美国商业原油库存')]:
@@ -50,7 +52,7 @@ for key,name,group,unit,freq in [
     ('uscore_yoy','美国核心 CPI · 同比','宏观','%','月度'),
     ('jobs_delta','美国非农就业月增','宏观','千人','月度'),
     ('dollar','美元广义指数 · 美联储','外汇','指数','日度'),
-    ('hy_oas','美国高收益债 OAS','宏观','%','日度'),
+    ('hy_oas','美国高收益债 OAS','利率','%','日度'),
 ]:
     add(key,name,group,unit,freq,'美国 BLS' if key in ('uscpi_yoy','uscore_yoy','jobs_delta') else 'FRED',
         max_age_days=12 if key == 'dollar' else None)
@@ -109,3 +111,25 @@ def registry(db=None,config=None):
     from . import runtime, custom
     config=runtime.read(db) if config is None else config
     return {**{key:value for key,value in SERIES.items() if key not in LEGACY_REPLACEMENTS},**custom.definitions(config)}
+
+
+MARKET_HIDDEN_KEYS = frozenset(('btc_5m','eth_5m'))
+MARKET_CARD_PRIORITY = {
+    '利率': ('us2','us10','real10','us10_2','cn10','ea_aaa10','hy_oas'),
+    '能源': ('wti_futures','brent_futures','wti','brent','oilstock'),
+}
+
+
+def default_market_cards(definitions):
+    groups = {group: [] for group in MARKET_GROUP_ORDER}
+    for key,series in definitions.items():
+        if key not in MARKET_HIDDEN_KEYS:
+            groups.setdefault(series.group, []).append(key)
+    for group, priority in MARKET_CARD_PRIORITY.items():
+        ranks = {key: i for i,key in enumerate(priority)}
+        groups[group].sort(key=lambda key: ranks.get(key,len(ranks)))
+    def macro_rank(key):
+        name=definitions[key].name
+        return 0 if name.startswith(('美国','美联储')) else 2 if name.startswith('中国') else 1
+    groups['宏观'].sort(key=macro_rank)
+    return groups

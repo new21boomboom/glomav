@@ -5,6 +5,7 @@ from cryptography.fernet import Fernet
 from . import store
 
 DEFAULT_TICKERS=['csi300','sp500','hsi_daily','us10','xauusd','xagusd','wti_futures','btc','vix','hy_oas']
+DEFAULT_CROSS_MARKET=['sp500','vix','nqintel','real10','dxy']
 MARKET_SUMMARY_LIMIT=499
 EN_MARKET_SUMMARY_LIMIT=1000
 SUMMARY_PROMPT_MARKER='【Finboard summary contract v1】'

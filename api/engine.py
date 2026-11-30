@@ -225,7 +225,7 @@ def translate_event_titles(items,lang='zh'):
     return result
 
 
-def snapshot(db,lang='zh'):
+def snapshot(db,lang='zh',*,include_news=True):
     config=runtime.read(db); definitions=registry(db,config)
     all_rows={key:store.history(db,key,130) for key in definitions}
     views=[]
@@ -286,6 +286,8 @@ def snapshot(db,lang='zh'):
             view['real_rate_assessment']=china_real_rate_proxy(nominal,inflation)
         views.append(view)
     if lang=='en':views=[view for view in views if view['id']!='cn_rates']
+    if not include_news:
+        return {'sectors':views,'version':RULE_VERSION}
     when=dt.datetime.now(store.UTC);cutoff=when-dt.timedelta(hours=24);daily=news.window_events(db,when,lang=lang)
     selected={e['id'] for e in daily}
     context=[e for e in recent_events(db) if e['kind']=='official' and e['id'] not in selected and news.known_at(e,when)][:12]

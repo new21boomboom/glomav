@@ -28,6 +28,7 @@ def tasks(config=None):
         Task('dxy_history','Sina Finance · DXY 日线',60,feeds.sina_dxy_history),
         Task('quote_dxy','Sina Finance · DXY 报价',5,feeds.sina_dxy_quote),
         Task('nominal','美国财政部 · 名义收益率',60,lambda:feeds.treasury(False)),
+        Task('ecb_bond_yield','欧洲央行 · 欧元区 AAA 国债收益率',60,feeds.ecb_bond_yield),
         Task('real','美国财政部 · 实际收益率',60,lambda:feeds.treasury(True)),
         Task('fed_mpt','亚特兰大联储 · 会议加降息概率',60,feeds.fed_probabilities),
         Task('fx','欧洲央行 · 参考汇率',60,feeds.fx),
@@ -204,8 +205,8 @@ def main():
         translate_events(a.force)
         translate_content()
     elif a.mode=='analyse':
-        from .engine import analyse_both
-        analyse_both(a.force)
+        from .analysis_run import scheduled
+        scheduled(a.force)
     else:
         from .retention import prune_old_news
         prune_old_news()

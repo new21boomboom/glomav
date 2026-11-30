@@ -338,6 +338,22 @@ def treasury(real):
             if date<(today-dt.timedelta(days=150)).isoformat():continue
             for field,key in ([('TC_10YEAR','real10')] if real else [('BC_2YEAR','us2'),('BC_10YEAR','us10')]):
                 if d.get(field):rows.append(obs(key,date,d[field],r.url))
+            if not real and d.get('BC_10YEAR') and d.get('BC_2YEAR'):
+                spread=round((float(d['BC_10YEAR'])-float(d['BC_2YEAR']))*100,2)
+                rows.append(obs('us10_2',date,spread,r.url))
+    return rows,[]
+
+def ecb_bond_yield():
+    url='https://data-api.ecb.europa.eu/service/data/YC/B.U2.EUR.4F.G_N_A.SV_C_YM.SR_10Y'
+    response=get(url,params={'lastNObservations':130,'format':'csvdata'})
+    rows=[]
+    for row in csv.DictReader(io.StringIO(response.text)):
+        if not row.get('OBS_VALUE'):continue
+        day=dt.date.fromisoformat(row['TIME_PERIOD'])
+        value=float(row['OBS_VALUE'])
+        if not math.isfinite(value):raise ValueError('invalid ECB bond yield')
+        rows.append(obs('ea_aaa10',day,value,response.url))
+    if len(rows)<60:raise ValueError('ECB bond yield history incomplete')
     return rows,[]
 
 def fed_probabilities():
