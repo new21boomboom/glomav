@@ -1,0 +1,12 @@
+[Unit]
+Description=Delete Finboard news older than seven days
+
+[Timer]
+OnCalendar=*-*-* 03:17:00
+AccuracySec=5m
+RandomizedDelaySec=10m
+Persistent=true
+Unit=finboard-prune.service
+
+[Install]
+WantedBy=timers.target

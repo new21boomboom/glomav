@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from api import store, translation
+from api import store, translation, web
 from api.worker import translate_content
 
 
@@ -32,6 +32,13 @@ class TranslationTests(unittest.TestCase):
             self.assertEqual(json.loads(db.execute('SELECT forecast_en FROM report_translations WHERE report=1').fetchone()[0]),result['reports'][0]['forecasts'])
             self.assertEqual(db.execute('SELECT title_en FROM events WHERE id=2').fetchone()[0],'Stocks advance')
             self.assertEqual(translation.run(),0)
+
+    def test_archived_snapshot_does_not_use_translation_from_reused_event_id(self):
+        with store.session() as db:
+            db.execute("INSERT INTO events(id,fingerprint,title,stamp,source,url,kind,seen,title_en) VALUES(2,'new','New story','2026-11-30','Wire','https://example.com/new','media','2026-11-30','New translation')")
+            snapshot={'events':[{'id':2,'title':'Old story','stamp':'2026-11-20','source':'Wire','url':'https://example.com/old'}]}
+            web.translated_snapshot(db,snapshot,'en')
+        self.assertNotIn('title_en',snapshot['events'][0])
 
     def test_translation_response_must_cover_requested_ids(self):
         with store.session() as db:

@@ -65,9 +65,14 @@ def translated_snapshot(db, snap, lang='zh'):
     if ids:
         marks=','.join('?' for _ in ids)
         field='title_en' if lang=='en' else 'title_zh'
-        titles={row['id']:row[field] for row in db.execute(f'SELECT id,{field} FROM events WHERE id IN ({marks})',ids) if row[field]}
+        current={row['id']:row for row in db.execute(f'SELECT id,title,stamp,source,url,{field} FROM events WHERE id IN ({marks})',ids)}
         for event in events:
-            if event.get('id') in titles:event[field]=titles[event['id']]
+            row=current.get(event.get('id'))
+            # Event IDs may be reused after retention deletes the highest row ID.
+            # Match immutable identity fields before applying a current translation to an archived snapshot.
+            if (row and row[field] and row['title']==event.get('title') and row['stamp']==event.get('stamp')
+                    and row['source']==event.get('source') and row['url']==event.get('url')):
+                event[field]=row[field]
     return snap
 
 

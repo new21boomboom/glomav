@@ -8,7 +8,7 @@
 sudo bash deploy/install.sh
 ```
 
-脚本安装系统依赖，从 Git 工作副本部署到 `/opt/finboard`，建立虚拟环境，配置 Nginx 和 systemd，再检查应用健康接口。可用 `--revision` 指定 Git 提交。已有部署也可以在 `/opt/finboard` 直接运行脚本，继续使用已有站点和配置。
+脚本安装系统依赖，从 Git 工作副本部署到 `/opt/finboard`，建立虚拟环境，配置 Nginx 和 systemd（含每日新闻清理定时器），再检查应用健康接口。可用 `--revision` 指定 Git 提交。已有部署也可以在 `/opt/finboard` 直接运行脚本，继续使用已有站点和配置。
 
 新建的 Nginx 根站拦截管理路由。管理时运行 `ssh -N -L 18789:127.0.0.1:18789 用户名@服务器`，然后访问 `http://127.0.0.1:18789/admin`。首次建库使用 `admin` / `admin123`，请登录后改密。安装脚本的可选 IPv4 参数用于初始化旧 `/finboard/` 路径的访问名单，根站的管理路由仍通过 SSH 转发访问。
 
@@ -23,6 +23,8 @@ sudo bash deploy/backup.sh DEPLOYED_COMMIT
 脚本在线创建 SQLite 快照，打包数据库、加密密钥、环境文件、Nginx 配置，以及当前 GloMAV 的 Cloudflare Tunnel 配置与凭据。未使用该 Tunnel 时，加 `--no-tunnel`。按 GPG 提示设置口令，校验成功后脚本会输出归档路径和 SHA-256。
 
 把归档与校验值复制到可信的异机存储，将口令单独保管。归档包含生产凭据，须保存在 GitHub 之外。恢复点取决于异机保存的最近一份有效备份。
+
+每日定时器清理超过 7 天的 `official` / `media` 新闻事件及关联网页摘录；不删除经济日历记录或历史研判快照。SQLite 会复用已释放的页面，数据库文件通常不会立即缩小。
 
 ## 恢复
 

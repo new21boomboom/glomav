@@ -124,8 +124,14 @@ def run_task(task,backfill):
             from .catalog import registry
             definitions=registry(db)
             for row in rows:store.put(db,*row,allowed=definitions)
+            news_cutoff=dt.datetime.now(store.UTC)-dt.timedelta(days=7)
+            from .news import event_time
             for item in events:
                 title,stamp,source,url,kind,topic,*metadata=item
+                if kind in ('official','media'):
+                    published=event_time(stamp)
+                    if published is None or published < news_cutoff:
+                        continue
                 period_label,previous,forecast,actual,unit=(metadata+[None]*5)[:5]
                 forecast_seen=store.now() if forecast is not None else None
                 p=urlsplit(url); clean=p._replace(fragment='',query='').geturl()
@@ -191,15 +197,18 @@ def translate_content():
 
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('mode',choices=('collect','analyse'));p.add_argument('--force',action='store_true');p.add_argument('--only',nargs='+');p.add_argument('--backfill',action='store_true');a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('mode',choices=('collect','analyse','prune'));p.add_argument('--force',action='store_true');p.add_argument('--only',nargs='+');p.add_argument('--backfill',action='store_true');a=p.parse_args()
     logging.basicConfig(level=logging.INFO,format='%(levelname)s %(message)s');store.init()
     if a.mode=='collect':
         collect(a.force,a.only,a.backfill)
         translate_events(a.force)
         translate_content()
-    else:
+    elif a.mode=='analyse':
         from .engine import analyse_both
         analyse_both(a.force)
+    else:
+        from .retention import prune_old_news
+        prune_old_news()
 
 if __name__=='__main__':main()
 

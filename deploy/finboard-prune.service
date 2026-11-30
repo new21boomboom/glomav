@@ -1,0 +1,18 @@
+[Unit]
+Description=Finboard old-news retention worker
+After=network.target
+
+[Service]
+Type=oneshot
+User=finboard
+Group=finboard
+WorkingDirectory=/opt/finboard
+EnvironmentFile=/etc/finboard/finboard.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/finboard/venv/bin/python -m api.worker prune
+TimeoutStartSec=300
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/finboard
