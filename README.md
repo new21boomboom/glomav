@@ -77,21 +77,25 @@ See the [deployment and disaster-recovery guide](deploy/README.md) (Chinese) for
 
 ### Model and calendar configuration
 
-Set startup values in `/etc/finboard/finboard.env`. The following example contains empty credential fields.
+Set startup values in `/etc/finboard/finboard.env`. Replace the example URL and model ID with values from your provider, then fill in the keys for the services you use.
 
 ```ini
 FINBOARD_DB=/var/lib/finboard/board.sqlite
 FINBOARD_AI_NAME=finboard
-FINBOARD_AI_BASE_URL=
-FINBOARD_AI_MODEL=gpt-6.1-terra
+FINBOARD_AI_BASE_URL=https://api.your-provider.example/v1
+FINBOARD_AI_MODEL=your-provider-model-id
 FINBOARD_AI_API_KEY=
 XOOMAR_API_KEY=
 ```
 
-- Set `FINBOARD_AI_BASE_URL` to the provider's root URL, `/v1` URL or full `/v1/chat/completions` endpoint. Use HTTPS for external providers and set `FINBOARD_AI_MODEL` to the provider's exact model ID.
-- `FINBOARD_AI_NAME` is a legacy deployment example. Set the display name in the admin console. Saved admin settings take precedence over environment defaults.
-- `XOOMAR_API_KEY` enables XOOMAR's U.S. calendar feed. The adapter checks it every two hours. Other calendars use their existing official sources. Legacy Alpaca IEX adapters have optional `APCA_API_KEY_ID` and `APCA_API_SECRET_KEY` settings.
+- For `FINBOARD_AI_BASE_URL`, copy the OpenAI-compatible API URL from your model provider's documentation. The service root, `/v1` base URL, and full `/v1/chat/completions` endpoint are accepted. Use HTTPS for remote providers.
+- Set `FINBOARD_AI_MODEL` to the exact model ID listed by the same provider. The admin console's **Load Models** button can retrieve the list if the provider supports it.
+- For `FINBOARD_AI_API_KEY`, create a key in your model provider's console and paste it after `=`. GloMAV adds the `Bearer` prefix when making requests. Leave this blank to use rule-based research on a fresh install.
+- For `XOOMAR_API_KEY`, obtain a key from [XOOMAR](https://xoomar.com/) for its U.S. economic calendar and paste it after `=`. The feed is optional and is checked every two hours. Official calendar sources continue to update independently.
+- `FINBOARD_AI_NAME` is a legacy deployment example. Set the display name in the admin console. Saved admin settings take precedence over environment defaults. Legacy Alpaca IEX adapters have optional `APCA_API_KEY_ID` and `APCA_API_SECRET_KEY` settings.
 - Keep the environment file owned by `root:root` with mode `0600`. Keep real tokens, the runtime database and the `admin.key` file out of version control. Third-party model providers receive the research inputs or titles sent to them.
+
+After editing the file, run `sudo systemctl restart finboard` and use **Test Model** in `/admin` to check the connection.
 
 The collection and research timers check for due work every five minutes. The research interval defaults to 30 minutes, and the headline translation interval defaults to five minutes. Both intervals can be changed in the admin console. The daily prune job removes news older than seven days and preserves calendar records and archived research snapshots.
 
