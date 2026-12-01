@@ -194,34 +194,78 @@ def merge_calendar_events(items):
     return list(groups.values())
 
 
-def translate_event_titles(items,lang='zh'):
+def translate_event_titles(items,lang='zh',*,issues=None):
     config=runtime.read(); connection=runtime.model(config,'translation')
     base=connection['base_url'].rstrip('/')
     endpoint=urlsplit(base)
     if (endpoint.scheme!='https' and (endpoint.scheme!='http' or endpoint.hostname not in ('localhost','127.0.0.1','::1'))) or not endpoint.hostname or endpoint.username or endpoint.password or endpoint.query or endpoint.fragment:
         raise ValueError('invalid model endpoint')
     url=runtime.model_url(base)
-    requested={int(item['id']):str(item['title']) for item in items}
-    system=runtime.prompt('translation_'+('en' if lang=='en' else 'zh'),config)
-    response=requests.post(url,headers={'Authorization':'Bearer '+connection['api_key']},json={
-        'model':connection['model'],
-        'messages':[{'role':'system','content':system},{'role':'user','content':store.dumps([{'id':i,'title':t} for i,t in requested.items()])}],
-        'temperature':0,
-    },timeout=(12,95),allow_redirects=False)
-    response.raise_for_status()
-    text=response.json()['choices'][0]['message']['content'].strip()
-    if text.startswith('```'):
-        text=re.sub(r'^```(?:json)?\s*|\s*```$','',text,flags=re.I)
-    translated=json.loads(text)['items']
-    result={}
-    for item in translated:
-        field='title_en' if lang=='en' else 'title_zh'
-        ident=int(item['id']);title=item[field].strip()
-        valid_language=bool(re.search('[A-Za-z]',title)) if lang=='en' else bool(re.search('[\u4e00-\u9fff]',title))
-        if ident not in requested or ident in result or not title or len(title)>240 or not valid_language:
-            raise ValueError('event translation validation failed')
-        result[ident]=title
-    if set(result)!=set(requested):raise ValueError('event translation incomplete')
+    field='title_en' if lang=='en' else 'title_zh'
+    system=runtime.prompt('translation_'+lang,config)
+    rule = ('译文必须为非空简体中文且最多240字符。' if lang=='zh' else
+            'Each title must be nonempty English and at most 240 characters.')
+    system += '\n' + rule
+    result = {}
+    problems = []
+    for start in range(0,len(items),20):
+        requested = {item['id']:item['title'] for item in items[start:start+20]}
+        try:
+            response = requests.post(url,headers={'Authorization':'Bearer '+connection['api_key']},json={
+                'model':connection['model'],
+                'messages':[{'role':'system','content':system},{'role':'user','content':store.dumps([{'id':i,'title':t} for i,t in requested.items()])}],
+                'temperature':0,
+            },timeout=(12,95),allow_redirects=False)
+            response.raise_for_status()
+            text = response.json()['choices'][0]['message']['content'].strip()
+            if text.startswith('```'):
+                text = re.sub(r'^```(?:json)?\s*|\s*```$','',text,flags=re.I)
+            translated = json.loads(text)['items']
+            if not isinstance(translated,list):
+                raise TypeError('items must be a list')
+        except requests.RequestException as exc:
+            if issues is None:
+                raise
+            issues.append(model_error_detail(exc))
+            break
+        except (ValueError,KeyError,IndexError,TypeError,AttributeError):
+            problems.append(f'batch starting at id {next(iter(requested))}: malformed model response')
+            continue
+
+        accepted = {}
+        seen = set()
+        for item in translated:
+            ident = item.get('id') if isinstance(item,dict) else None
+            if isinstance(ident,str) and re.fullmatch('[0-9]{1,18}',ident):
+                ident = int(ident)
+            if type(ident) is not int or ident not in requested:
+                problems.append('unexpected or invalid id')
+                continue
+            if ident in seen:
+                accepted.pop(ident,None)
+                problems.append(f'id {ident}: duplicate id')
+                continue
+            seen.add(ident)
+            raw_title = item.get(field)
+            title = raw_title.strip() if isinstance(raw_title,str) else ''
+            language = '[A-Za-z]' if lang=='en' else '[\u4e00-\u9fff]'
+            if not title:
+                problems.append(f'id {ident}: missing or empty {field}')
+            elif len(title)>240:
+                problems.append(f'id {ident}: title exceeds 240 characters')
+            elif not re.search(language,title) or (lang=='en' and re.search('[\u4e00-\u9fff]',title)):
+                problems.append(f'id {ident}: wrong target language')
+            else:
+                accepted[ident] = title
+        missing = requested.keys()-seen
+        if missing:
+            problems.append('missing IDs '+','.join(map(str,sorted(missing))))
+        result.update(accepted)
+
+    if problems:
+        if issues is None:
+            raise ValueError('event translation validation failed: '+ '; '.join(problems)[:200])
+        issues.extend(problems)
     return result
 
 

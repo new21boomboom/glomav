@@ -184,14 +184,28 @@ def translate_events(force=False):
             if not force and job and now-dt.datetime.fromisoformat(job['checked'])<dt.timedelta(minutes=interval):
                 results[lang]={'status':'waiting','count':0}
                 continue
-            titles=translate_event_titles(rows,lang)
-            field='title_en' if lang=='en' else 'title_zh'
+            issues = []
+            titles = translate_event_titles(rows,lang,issues=issues)
+            pending = len(rows)-len(titles)
+            detail = f'{pending} pending. '+ '; '.join(issues)[:400] if issues else None
+            field = 'title_en' if lang=='en' else 'title_zh'
+            checked = store.now()
             with store.session() as db:
                 db.execute('BEGIN IMMEDIATE')
                 db.executemany(f'UPDATE events SET {field}=? WHERE id=? AND {field} IS NULL',[(title,ident) for ident,title in titles.items()])
-                db.execute('INSERT INTO jobs(name,checked,success,error,failures) VALUES(?,?,?,NULL,0) ON CONFLICT(name) DO UPDATE SET checked=excluded.checked,success=excluded.success,error=NULL,failures=0',(name,store.now(),store.now()))
-            log.info('%s: %s titles translated',name,len(titles))
-            results[lang]={'status':'success','count':len(titles)}
+                db.execute('''INSERT INTO jobs(name,checked,success,error,failures) VALUES(?,?,?,?,?)
+                    ON CONFLICT(name) DO UPDATE SET checked=excluded.checked,
+                    success=COALESCE(excluded.success,jobs.success),error=excluded.error,
+                    failures=CASE WHEN excluded.error IS NULL THEN 0 ELSE jobs.failures+1 END''',
+                    (name,checked,checked if titles else None,detail,int(bool(detail))))
+            if detail:
+                log.warning('%s: %s titles translated; %s',name,len(titles),detail)
+            else:
+                log.info('%s: %s titles translated',name,len(titles))
+            status = 'success' if not detail else 'partial' if titles else 'failed'
+            results[lang] = {'status':status,'count':len(titles)}
+            if detail:
+                results[lang]['error'] = detail
         except Exception as exc:
             detail=model_error_detail(exc) if isinstance(exc,requests.RequestException) else f'{type(exc).__name__}: {str(exc)[:150]}'
             with store.session() as db:

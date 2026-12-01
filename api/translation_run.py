@@ -62,7 +62,7 @@ def manual(lock, state):
             results = translate_events(force=True)
             results = results or {}
             successes = sum(item.get('status') in ('success', 'no_work') for item in results.values())
-            final = 'succeeded' if successes == 2 else 'partial' if successes else 'failed'
+            final = 'succeeded' if successes == 2 else 'partial' if successes or any(item.get('status') == 'partial' for item in results.values()) else 'failed'
             save({**state, 'status': final, 'finished': store.now(), 'results': results})
         except Exception as exc:
             log.exception('Manual title translation failed')

@@ -190,6 +190,46 @@ class RuleTests(unittest.TestCase):
         with patch.dict(os.environ,config),patch('api.engine.requests.post',return_value=response):
             with self.assertRaises(ValueError):translate_event_titles(items)
 
+    def test_event_translation_batches_large_backlog(self):
+        import json,os
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from api.engine import translate_event_titles
+
+        items=[{'id':i,'title':f'Headline {i}'} for i in range(1,26)]
+        config={'FINBOARD_AI_BASE_URL':'https://model.example/v1','FINBOARD_AI_MODEL':'test','FINBOARD_AI_API_KEY':'test-key'}
+        def translated_response(*args,**kwargs):
+            request=json.loads(kwargs['json']['messages'][1]['content'])
+            answer={'items':[{'id':item['id'],'title_en':f'English headline {item["id"]}'} for item in request]}
+            return SimpleNamespace(raise_for_status=lambda:None,json=lambda:{'choices':[{'message':{'content':json.dumps(answer)}}]})
+        with patch.dict(os.environ,config),patch('api.engine.requests.post',side_effect=translated_response) as post:
+            result=translate_event_titles(items,'en')
+        self.assertEqual(len(result),25)
+        self.assertEqual(post.call_count,2)
+        self.assertLessEqual(max(len(json.loads(call.kwargs['json']['messages'][1]['content'])) for call in post.call_args_list),20)
+
+    def test_event_translation_keeps_valid_titles_when_other_rows_fail(self):
+        import json
+        from unittest.mock import Mock, patch
+        from api.engine import translate_event_titles
+
+        items = [{'id': ident, 'title': '原文'} for ident in range(1, 6)]
+        answer = {'items': [
+            {'id': 1, 'title_en': 'English headline'},
+            {'id': 2, 'title_en': None},
+            {'id': 3, 'title_en': 'Headline for three'},
+            {'id': 3, 'title_en': 'Conflicting headline for three'},
+            {'id': 4, 'title_en': '中文标题'},
+        ]}
+        response = Mock()
+        response.json.return_value = {'choices': [{'message': {'content': json.dumps(answer)}}]}
+        connection = {'base_url': 'https://model.example/v1', 'model': 'test', 'api_key': 'test-key'}
+        issues = []
+        with patch('api.engine.runtime.model', return_value=connection), patch('api.engine.requests.post', return_value=response):
+            result = translate_event_titles(items, 'en', issues=issues)
+        self.assertEqual(result, {1: 'English headline'})
+        self.assertEqual(issues, ['id 2: missing or empty title_en', 'id 3: duplicate id', 'id 4: wrong target language', 'missing IDs 5'])
+
     def test_volume_confirmation_requires_observed_turnover(self):
         points = self.values([100] * 21 + [101, 102])
         points[-1]['amount'] = 0
