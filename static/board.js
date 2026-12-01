@@ -5,7 +5,7 @@ const el = (id) => document.getElementById(id);
 const main = el('main');
 const navigationMarkup=document.querySelector('nav').innerHTML;
 const footerMarkup=document.querySelector('footer').innerHTML;
-const footerEnglishMarkup='<span>Markets update according to their trading sessions or official release times.</span><span>For any questions or suggestions, please <a href="mailto:new21boomboom@gmail.com">contact us</a>.</span><span>This site is for macroeconomic research only and does not constitute investment advice.</span>';
+const footerEnglishMarkup='<span>Markets update according to their trading sessions or official release times.</span><span><a href="mailto:new21boomboom@gmail.com">Contact us</a></span><span>This site is for macroeconomic research only and does not constitute investment advice.</span>';
 const pages = ['overview', 'market', 'heatmaps', 'events', 'reports', 'history'];
 let timeFormat = new Intl.DateTimeFormat(lang==='en'?'en-US':'zh-CN', {month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hourCycle:'h23'});
 let numbers = new Intl.NumberFormat(lang==='en'?'en-US':'zh-CN', {maximumFractionDigits:4});
@@ -122,7 +122,7 @@ function sectorCard(s, narrative, old, historical=false, forecasts=[]){
       <span class="sector-direction"><small>2–6 周</small>${chip(w.direction,accent(w))}</span>
       <span class="sector-state">${esc(status)} <b aria-hidden="true">⌄</b></span>
     </summary><div class="sector-body">
-    ${forecastPanel(forecasts.filter(x=>x.sector===s.id),s.trend_point||s.point)}<div class="research"><div><h4>核心论点</h4><p>${esc(narrative?.thesis || '当前规则方向见上方。')}</p></div><div><h4>反证与观察</h4><p>${esc(narrative?.counter || s.focus)}</p></div><div><h4>${historical?'行动建议':'条件式行动'}</h4><p>${esc(narrative?.action || '等待下一次研判。')}</p></div></div>
+    ${forecastPanel(forecasts.filter(x=>x.sector===s.id),s.trend_point||s.point)}<div class="research"><div><h4>核心论点</h4><p>${esc(narrative?.thesis || '当前规则方向见上方。')}</p></div><div><h4>反证与观察</h4><p>${esc(narrative?.counter || s.focus)}</p></div><div><h4>行动建议</h4><p>${esc(narrative?.action || '等待下一次研判。')}</p></div></div>
     <div class="triggers"><div><h4>短线触发条件 · ${f.window} 期</h4>${condition(f,s.unit,historical?null:s.next,false)}</div><div><h4>波段触发条件 · ${w.window} 期</h4>${condition(w,s.unit,historical?null:s.next,false)}</div></div>
     <div class="evidence"><h4>数据证据</h4>${(refs.length?refs:rows.slice(0,5)).map(p=>`<span>${link(p.url,p.name,false)} <b>${fmt(p.value)} ${esc(p.unit)}</b> <small>${formatTime(p.period)} · ${esc(p.source)}</small></span>`).join('')||'<span class="quiet">等候可用数据。</span>'}</div>
     </div></details>`;
@@ -167,7 +167,7 @@ function overview(d){
   <div class="over-grid"><section><div class="section-head"><div><h2>方向与反转</h2><p>方向、证据与市场结构。</p></div>${chip(status,d.settings.ai&&latest?.mode==='ai'?'up':'flat')}</div>
   <div class="sector-list">${records.map(({s,revised,prior})=>sectorCard(s,sameFrame(s,revised)&&s.point?.id===revised?.point?.id?latest?.narrative[s.id]:null,prior,false,d.last_ai?.ai_forecasts||[])).join('')}</div></section>
   <aside><div class="aside-panel"><h2>重点变化</h2>${notes.map(([title,body,url])=>`<div class="note"><b>${esc(title)}</b><p>${url?link(url,body,false):esc(body)}</p></div>`).join('')||`<p class="empty">${isEnglish()?'No unusual market moves detected.':'暂未检测到明显行情异动。'} <a class="source" href="#events">${isEnglish()?'View key events':'查看重点事件'}</a></p>`}</div>
-  <div class="aside-panel"><h2>研判状态</h2><dl><dt>最近检查</dt><dd>${formatTime(check?.stamp)}</dd><dt>最近发布</dt><dd>${formatTime(latest?.stamp)}</dd><dt>规则版本</dt><dd class="mono">${esc(d.snapshot.version)}</dd>${d.last_ai&&latest?.mode!=='ai'?`<dt>上次 AI 研判</dt><dd>${formatTime(d.last_ai.stamp)}</dd>`:''}</dl>${check?.status==='unchanged'?'<p class="quiet">证据未变，维持上轮研判。</p>':''}<a class="source" href="#reports">查看历史研判</a></div>${calendarPanel}</aside></div>`;
+  <div class="aside-panel"><h2>研判状态</h2><dl><dt>最近检查</dt><dd>${formatTime(check?.stamp)}</dd><dt>最近发布</dt><dd>${formatTime(latest?.stamp)}</dd>${d.last_ai&&latest?.mode!=='ai'?`<dt>上次 AI 研判</dt><dd>${formatTime(d.last_ai.stamp)}</dd>`:''}</dl>${check?.status==='unchanged'?'<p class="quiet">证据未变，维持上轮研判。</p>':''}<a class="source" href="#reports">查看历史研判</a></div>${calendarPanel}</aside></div>`;
 }
 function marketCard(s){
   const quote=cardQuote(s),p=s.points.at(-1);
@@ -331,7 +331,7 @@ async function selectReport(id){
       summaryPanel.innerHTML=localizeHtml(`<div class="section-head"><div><h2>AI 当前市场总结</h2><p>${formatTime(d.stamp)} · 当前选中的研判 · #${d.id}</p></div>${chip(d.mode==='ai'?'AI':'规则','muted')}</div><div data-market-summary>${directionalSummary(marketSummary||'该期未保存 AI 市场总结。',d.narrative?.market_summary_directions)}</div>${researchSources(d)}`);
     }
     reportEventLists.clear();
-    target.innerHTML=localizeHtml(`<div class="section-head"><div><h2>${formatTime(d.stamp)} · ${d.mode==='ai'?'AI':'规则'}研判</h2><p>版本 ${esc(d.snapshot.version)}</p></div></div>${!summaryPanel&&marketSummary?`<section class="report-summary"><h3>当时的 AI 市场总结</h3>${directionalSummary(marketSummary,d.narrative?.market_summary_directions)}</section>`:''}${d.snapshot.sectors.map(s=>sectorCard(s,d.narrative[s.id],null,true,d.ai_forecasts||[])).join('')}<p class="quiet trigger-guidance">边界随均线更新。连续两次越界确认方向，连续两次回到区间转为震荡。下一验证点为来源发布新数据后。</p>${sectorNews(d)}${eventDisclosure(`当时纳入研判的全部事件（${d.snapshot.events.length}）`,d.snapshot.events)}`);
+    target.innerHTML=localizeHtml(`<div class="section-head"><div><h2>${formatTime(d.stamp)} · ${d.mode==='ai'?'AI':'规则'}研判</h2></div></div>${!summaryPanel&&marketSummary?`<section class="report-summary"><h3>当时的 AI 市场总结</h3>${directionalSummary(marketSummary,d.narrative?.market_summary_directions)}</section>`:''}${d.snapshot.sectors.map(s=>sectorCard(s,d.narrative[s.id],null,true,d.ai_forecasts||[])).join('')}<p class="quiet trigger-guidance">边界随均线更新。连续两次越界确认方向，连续两次回到区间转为震荡。下一验证点为来源发布新数据后。</p>${sectorNews(d)}${eventDisclosure(`当时纳入研判的全部事件（${d.snapshot.events.length}）`,d.snapshot.events)}`);
     if(!summaryPanel)target.insertAdjacentHTML('beforeend',researchSources(d));
     target.insertAdjacentHTML('beforeend',aiForecasts(d));
     main.querySelectorAll('[data-report]').forEach(b=>b.classList.toggle('selected',b.dataset.report===String(id)));
