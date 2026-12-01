@@ -1,4 +1,4 @@
-import {heatmaps, initHeatmaps} from './heatmaps.js?v=5';
+import {heatmaps, initHeatmaps} from './heatmaps.js?v=6';
 import {lang, isEnglish, setLanguage, localizeHtml, localizeLabel, marketGroupLabel} from './i18n.js?v=seo-keywords-1';
 
 const el = (id) => document.getElementById(id);

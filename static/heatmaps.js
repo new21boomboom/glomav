@@ -14,7 +14,7 @@ export function heatmaps(lang='zh') {
       ${views.map(({id},index)=>{const title=titles[index],url=urls[index];return `<section aria-labelledby="heatmap-title-${id}">
         <h2 id="heatmap-title-${id}">${title}</h2>
         <div class="heatmap-frame-host" data-chart="${id}">
-          <iframe title="${title}" data-src="./assets/tradingview-heatmap.html?v=2#${id}-${locale}"
+          <iframe title="${title}" data-src="./assets/tradingview-heatmap.html?v=4#${id}-${locale}"
             referrerpolicy="no-referrer"></iframe>
         </div>
         <div class="heatmap-attribution"><span>${english?'Source: TradingView · Refresh frequency follows the provider':'数据来源：TradingView · 更新频率以来源为准'}</span>

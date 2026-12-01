@@ -2,11 +2,9 @@ const widget = document.getElementById('widget');
 const status = document.getElementById('status');
 const [kind,locale='cn'] = location.hash.slice(1).split('-');
 const english=locale==='en';
-const common = {width:'100%', height:'100%', colorTheme:'light', locale:english?'en':'zh_CN'};
-const treemap = {blockColor:'change', hasTopBar:true, isDataSetEnabled:true, isZoomEnabled:true, hasSymbolTooltip:true};
 const charts = new Map([
-  ['stocks', ['stock-heatmap', {...treemap, dataSource:'SPX500', blockSize:'market_cap_basic', grouping:'sector', exchanges:[]}]],
-  ['crypto', ['crypto-coins-heatmap', {...treemap, dataSource:'Crypto', blockSize:'market_cap_calc'}]],
+  ['stocks', {dataSource:'SPX500', blockSize:'market_cap_basic', blockColor:'change', grouping:'sector'}],
+  ['crypto', {dataSource:'Crypto', blockSize:'market_cap_calc', blockColor:'change'}],
 ]);
 
 function fail() {
@@ -30,21 +28,22 @@ if (kind==='economy'||kind==='forex') {
   widget.append(map,script);
   customElements.whenDefined(element).then(()=>{status.hidden=true;});
 } else if (charts.has(kind)) {
-  const [name, config]=charts.get(kind);
-  const container=document.createElement('div');
-  container.className='tradingview-widget-container';
-  const target=document.createElement('div');
-  target.className='tradingview-widget-container__widget';
+  const config=charts.get(kind);
   const script=document.createElement('script');
-  script.src=`https://s3.tradingview.com/external-embedding/embed-widget-${name}.js`;
-  script.async=true;
-  script.textContent=JSON.stringify({...common,...config});
+  script.type='module';
+  script.src=`https://widgets.tradingview-widget.com/w/${english?'en':'zh_CN'}/tv-heatmap.js`;
   script.addEventListener('error',fail);
-  new MutationObserver((records, observer)=>{
-    if (container.querySelector('iframe')) {status.hidden=true;observer.disconnect();}
-  }).observe(container,{childList:true,subtree:true});
-  container.append(target,script);
-  widget.append(container);
+  const heatmap=document.createElement('tv-heatmap');
+  heatmap.setAttribute('heatmap-type',kind==='stocks'?'stock':'crypto-coins');
+  heatmap.setAttribute('data-source',config.dataSource);
+  heatmap.setAttribute('block-size',config.blockSize);
+  heatmap.setAttribute('block-color',config.blockColor);
+  if(config.grouping)heatmap.setAttribute('grouping',config.grouping);
+  heatmap.setAttribute('show-top-bar','');
+  heatmap.setAttribute('theme','light');
+  heatmap.style.cssText='display:block;width:100%;height:100%';
+  customElements.whenDefined('tv-heatmap').then(()=>{status.hidden=true;}).catch(fail);
+  widget.append(heatmap,script);
 } else {
   fail();
 }
