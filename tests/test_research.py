@@ -61,6 +61,28 @@ class ArchiveTests(unittest.TestCase):
             research.collect(events,'2026-11-25T20:00:00+00:00')
             self.assertEqual(read.call_count,4)
 
+    def test_oil_research_uses_futures_history_and_intraday_quote(self):
+        from api.engine import snapshot
+
+        now=dt.datetime.now(store.UTC)
+        today=now.date()
+        with store.session() as db:
+            for offset in range(61,0,-1):
+                period=(today-dt.timedelta(days=offset)).isoformat()
+                store.put(db,'wti_futures',period,70,'https://finance.sina.com.cn/')
+            store.put(db,'wti',today.isoformat(),65,'https://www.eia.gov/')
+            store.put(db,'brent_futures',(today-dt.timedelta(days=1)).isoformat(),74,'https://finance.sina.com.cn/')
+            store.put_quote(db,'wti_futures',72,70,now.isoformat(),today.isoformat(),
+                            'Sina Finance','https://finance.sina.com.cn/')
+            oil=next(sector for sector in snapshot(db,include_news=False)['sectors'] if sector['id']=='oil')
+            self.assertEqual(oil['primary'],'wti_futures')
+            self.assertEqual(oil['point']['value'],70)
+            self.assertEqual((oil['trend_point']['value'],oil['trend_point']['live']),(72,True))
+            self.assertEqual(set(oil['evidence']),{'wti_futures','brent_futures'})
+            for frame in oil['frames'].values():
+                self.assertEqual(frame['reference'],'wti_futures')
+                self.assertIsNotNone(frame['side'])
+
     def test_forecasts_frozen_deduped_and_same_case_baseline(self):
         with store.session() as db:
             snap={'news_as_of':'2026-11-25T12:00:00+00:00','sectors':[{'id':'oil','name':'原油','basis':'price',
