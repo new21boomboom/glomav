@@ -230,6 +230,38 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(result, {1: 'English headline'})
         self.assertEqual(issues, ['id 2: missing or empty title_en', 'id 3: duplicate id', 'id 4: wrong target language', 'missing IDs 5'])
 
+    def test_event_translation_fits_overlong_valid_title_without_requeueing(self):
+        import json
+        from unittest.mock import Mock, patch
+        from api.engine import translate_event_titles
+
+        items = [{'id': ident, 'title': '原文'} for ident in (7015, 7016, 7017)]
+        english_prefix = 'Financial news headline ' * 9
+        chinese_title = '财经新闻标题' * 45
+        for lang, long_title, expected in (
+            ('en', english_prefix + 'University representatives announced the event', english_prefix + 'University…'),
+            ('zh', chinese_title, chinese_title[:239] + '…'),
+        ):
+            with self.subTest(lang=lang):
+                field = f'title_{lang}'
+                boundary_title = ('a' if lang == 'en' else '财') * 240
+                wrong_title = 'a' * 250 + ('中' if lang == 'en' else '')
+                answer = {'items': [
+                    {'id': 7015, field: long_title},
+                    {'id': 7016, field: boundary_title},
+                    {'id': 7017, field: wrong_title},
+                ]}
+                response = Mock()
+                response.json.return_value = {'choices': [{'message': {'content': json.dumps(answer)}}]}
+                connection = {'base_url': 'https://model.example/v1', 'model': 'test', 'api_key': 'test-key'}
+                issues = []
+                with patch('api.engine.runtime.model', return_value=connection), patch('api.engine.requests.post', return_value=response) as post:
+                    titles = translate_event_titles(items, lang, issues=issues)
+                self.assertEqual(titles, {7015: expected, 7016: boundary_title})
+                self.assertLessEqual(len(titles[7015]), 240)
+                self.assertEqual(issues, ['id 7017: wrong target language'])
+                post.assert_called_once()
+
     def test_volume_confirmation_requires_observed_turnover(self):
         points = self.values([100] * 21 + [101, 102])
         points[-1]['amount'] = 0

@@ -204,8 +204,9 @@ def translate_event_titles(items,lang='zh',*,issues=None):
     url=runtime.model_url(base)
     field='title_en' if lang=='en' else 'title_zh'
     system=runtime.prompt('translation_'+lang,config)
-    rule = ('译文必须为非空简体中文且最多240字符。' if lang=='zh' else
-            'Each title must be nonempty English and at most 240 characters.')
+    title_limit = 240
+    rule = (f'译文必须为非空简体中文且最多{title_limit}字符。长标题请精简冗余措辞，保留主要事实和限定条件。' if lang=='zh' else
+            f'Each title must be nonempty English and at most {title_limit} characters. For long titles, aim for under 180 characters by removing redundant wording and repeated publisher names while keeping the main facts and qualifications.')
     system += '\n' + rule
     result = {}
     problems = []
@@ -248,16 +249,23 @@ def translate_event_titles(items,lang='zh',*,issues=None):
                 continue
             seen.add(ident)
             raw_title = item.get(field)
-            title = raw_title.strip() if isinstance(raw_title,str) else ''
+            title = ' '.join(raw_title.split()) if isinstance(raw_title,str) else ''
             language = '[A-Za-z]' if lang=='en' else '[\u4e00-\u9fff]'
             if not title:
                 problems.append(f'id {ident}: missing or empty {field}')
-            elif len(title)>240:
-                problems.append(f'id {ident}: title exceeds 240 characters')
-            elif not re.search(language,title) or (lang=='en' and re.search('[\u4e00-\u9fff]',title)):
+                continue
+            if lang=='en' and re.search('[\u4e00-\u9fff]',title):
                 problems.append(f'id {ident}: wrong target language')
-            else:
-                accepted[ident] = title
+                continue
+            if len(title)>title_limit:
+                prefix = title[:title_limit-1]
+                if lang=='en' and title[title_limit-1]!=' ' and ' ' in prefix:
+                    prefix = prefix.rsplit(' ',1)[0]
+                title = prefix.rstrip()+'…'
+            if not re.search(language,title):
+                problems.append(f'id {ident}: wrong target language')
+                continue
+            accepted[ident] = title
         missing = requested.keys()-seen
         if missing:
             problems.append('missing IDs '+','.join(map(str,sorted(missing))))

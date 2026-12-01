@@ -137,7 +137,13 @@ main :focus-visible { outline-color: var(--accent); }
   }
   .over-grid > aside { grid-area: 2 / 2; }
 }
-.overview-advice > p { margin-top: 8px; }
+.overview-advice {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+}
+.overview-advice > h2,
+.overview-advice > .summary-text { margin: 0; }
 .sector-price { margin-block-end: 12px; }
 .summary-section-label { color: #1d4fae; font-weight: 750; }
 .news-summary .section-head>.chip, .market-summary .section-head>.chip {
