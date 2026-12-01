@@ -72,6 +72,13 @@ def positive_price(value):
     return price
 
 
+def quote_baseline(value):
+    try:
+        return positive_price(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def quote_stamp(stamp):
     if stamp.tzinfo is None or not dt.datetime(2000,1,1,tzinfo=UTC)<=stamp<=dt.datetime.now(UTC)+dt.timedelta(minutes=2):
         raise ValueError('Invalid upstream quote timestamp')
@@ -85,11 +92,12 @@ def kospi_quote():
     if data.get('itemCode') != 'KOSPI' or market.get('zoneId') != 'Asia/Seoul':
         raise ValueError('Unexpected Naver index instrument')
     price = positive_price(str(data.get('closePrice', '')).replace(',', ''))
-    change = float(str(data.get('compareToPreviousClosePrice', '')).replace(',', ''))
-    if not math.isfinite(change):
-        raise ValueError('Invalid Naver index change')
+    try:
+        change = float(str(data.get('compareToPreviousClosePrice', '')).replace(',', ''))
+    except ValueError:
+        change = math.nan
     stamp = dt.datetime.fromisoformat(data['localTradedAt'])
-    return ('kospi', price, positive_price(price - change), quote_stamp(stamp),
+    return ('kospi', price, quote_baseline(price - change), quote_stamp(stamp),
             stamp.astimezone(ZoneInfo('Asia/Seoul')).date().isoformat(), 'Naver Finance',
             'https://m.stock.naver.com/domestic/index/KOSPI/total')
 
@@ -106,7 +114,7 @@ def taiwan_quote():
     session_date = stamp.astimezone(ZoneInfo('Asia/Taipei')).date()
     if item.get('d') != session_date.strftime('%Y%m%d'):
         raise ValueError('TWSE quote date mismatch')
-    return ('taiwan', positive_price(item['z']), positive_price(item['y']), quote_stamp(stamp),
+    return ('taiwan', positive_price(item['z']), quote_baseline(item.get('y')), quote_stamp(stamp),
             session_date.isoformat(), '台湾证券交易所',
             'https://mis.twse.com.tw/stock/index.jsp')
 
@@ -119,7 +127,7 @@ def yahoo_quote(key):
     stamp=dt.datetime.fromtimestamp(meta['regularMarketTime'],UTC)
     session_date=stamp.astimezone(ZoneInfo(meta['exchangeTimezoneName'])).date().isoformat()
     previous=meta.get('previousClose') or meta.get('chartPreviousClose')
-    return (key,positive_price(meta['regularMarketPrice']),positive_price(previous) if previous is not None else None,
+    return (key,positive_price(meta['regularMarketPrice']),quote_baseline(previous),
             quote_stamp(stamp),session_date,'Yahoo Finance','https://finance.yahoo.com/quote/'+quote(symbol,safe='')+'/')
 
 
@@ -137,7 +145,7 @@ def sina_quote_fields(symbol):
 
 def sina_quote_row(key, price, previous, date, time, url):
     stamp = dt.datetime.fromisoformat(date.replace('/', '-') + 'T' + time).replace(tzinfo=CN)
-    return (key, positive_price(price), positive_price(previous), quote_stamp(stamp),
+    return (key, positive_price(price), quote_baseline(previous), quote_stamp(stamp),
             stamp.date().isoformat(), 'Sina Finance', url)
 
 

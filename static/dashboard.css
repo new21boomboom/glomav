@@ -138,6 +138,7 @@ main :focus-visible { outline-color: var(--accent); }
   .over-grid > aside { grid-area: 2 / 2; }
 }
 .overview-advice > p { margin-top: 8px; }
+.sector-price { margin-block-end: 12px; }
 .summary-section-label { color: #1d4fae; font-weight: 750; }
 .news-summary .section-head>.chip, .market-summary .section-head>.chip {
   background: var(--accent-soft);

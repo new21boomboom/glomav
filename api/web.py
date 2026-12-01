@@ -15,6 +15,7 @@ from .admin import router as admin_router, init as admin_init
 from .catalog import SERIES, registry, default_market_cards, MARKET_HIDDEN_KEYS
 from .engine import RULE_VERSION, merge_calendar_events, model_enabled, recent_events, snapshot, market_changes
 from .timing import clock, fresh
+from .quotes import daily_history, market_quotes, usable_quote, price_observation
 
 ROOT = Path(__file__).resolve().parents[1] / 'static'
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -85,31 +86,18 @@ def translated_forecasts(db, report_id, lang):
     return items
 
 
-def market_quotes(db):
-    quotes = {row['series']:dict(row) for row in db.execute('SELECT * FROM quotes')}
-    for key in ('btc','eth'):
-        bars = store.history(db,key+'_5m',1)
-        if not bars:
-            continue
-        bar=bars[-1]
-        baseline=store.history(db,key,3)
-        previous=next((r['value'] for r in reversed(baseline) if r['period']<bar['period'][:10]),None)
-        quotes[key]={'series':key,'value':bar['value'],'previous_close':previous,'stamp':bar['period'],
-                     'session_date':bar['period'][:10],'source':'Kraken','url':bar['url'],'seen':bar['seen']}
-    return quotes
-
-
-def overview_report(row, *, latest=False):
+def overview_report(row, snapshot, *, latest=False):
     sectors = []
-    for sector in json.loads(row['snapshot'])['sectors']:
+    for sector in snapshot['sectors']:
         point = sector.get('point')
         sectors.append({'id': sector['id'], 'primary': sector['primary'],
                         'point': {'id': point.get('id')} if latest and point else None,
+                        **({'market_prices': sector.get('market_prices', {})} if latest else {}),
                         'frames': {h: {'side': sector['frames'][h]['side']} for h in ('short','swing')}})
     result = {'snapshot': {'sectors': sectors}}
     if latest:
         narrative = json.loads(row['narrative'])
-        result.update(stamp=row['stamp'], mode=row['mode'], narrative={
+        result.update(id=row['id'], stamp=row['stamp'], mode=row['mode'], narrative={
             sector['id']: {key: item[key] for key in ('thesis','counter','action','refs') if key in item}
             for sector in sectors if isinstance(item := narrative.get(sector['id']), dict)
         })
@@ -137,6 +125,14 @@ def overview_ai_summary(row, lang):
 def overview_points(rows):
     return [{'period': row['period'], 'value': row['value']} for row in rows]
 
+def market_card(key, series, rows, quotes, when):
+    last = rows[-1] if rows else None
+    quote = usable_quote(quotes.get(key), last, when)
+    return {'key': key, **asdict(series), 'quote': quote,
+            'price': price_observation(series, rows, quote) if not quote else None,
+            'fresh': fresh(series, last, when) if last else False, 'clock': clock(series.market, when)}
+
+
 
 @app.get('/api/overview')
 def overview(lang: str = Query(default='zh', pattern='^(zh|en)$'), tz: str | None = None):
@@ -144,18 +140,23 @@ def overview(lang: str = Query(default='zh', pattern='^(zh|en)$'), tz: str | Non
     with store.session() as db:
         db.execute('BEGIN')
         reports = db.execute('SELECT * FROM reports WHERE lang=? ORDER BY id DESC LIMIT 2',(lang,)).fetchall()
+        published = reports[0] if reports else None
         check = db.execute('SELECT * FROM checks WHERE lang=? ORDER BY id DESC LIMIT 1',(lang,)).fetchone()
-        snap = snapshot(db,lang,include_news=False)
-        tickers = []
         quotes = market_quotes(db)
+        when = dt.datetime.now(store.UTC)
+        if published:
+            saved = json.loads(published['snapshot'])
+            snap = {'sectors': saved['sectors'], 'version': saved.get('version', RULE_VERSION)}
+        else:
+            snap = snapshot(db,lang,include_news=False,quotes=quotes,when=when)
+        tickers = []
         config=runtime.read(db); definitions=registry(db,config)
         ticker_keys=config.get('tickers',runtime.DEFAULT_TICKERS)
         for key in ticker_keys:
             if key not in definitions:continue
-            rows = store.history(db, key, 20)
-            tickers.append({'key': key, **asdict(definitions[key]), 'points': overview_points(rows), 'quote': quotes.get(key),
-                            'fresh':fresh(definitions[key],rows[-1]) if rows else False,
-                            'clock':clock(definitions[key].market)})
+            series=definitions[key]
+            rows=daily_history(db,key,series,20,when)
+            tickers.append({**market_card(key,series,rows,quotes,when),'points':overview_points(rows)})
         today = dt.datetime.now(local_zone).date()
         calendar_end = (today + dt.timedelta(days=7)).isoformat()
         calendar = merge_calendar_events([event for event in recent_events(db, 600, 7, local_zone)
@@ -169,16 +170,15 @@ def overview(lang: str = Query(default='zh', pattern='^(zh|en)$'), tz: str | Non
         compare={}
         for key in config.get('cross_market',runtime.DEFAULT_CROSS_MARKET):
             if key not in definitions:continue
-            rows=store.history(db,key,2);series=definitions[key]
-            compare[key]={'key':key,**asdict(series),'points':overview_points(rows),'quote':quotes.get(key),'clock':clock(series.market),
-                          'fresh':fresh(series,rows[-1]) if rows else False}
+            series=definitions[key];rows=daily_history(db,key,series,2,when)
+            compare[key]={**market_card(key,series,rows,quotes,when),'points':overview_points(rows)}
         if lang=='en':
             translated_snapshot(db,{'events':calendar},lang)
-        return {'snapshot': snap, 'latest': overview_report(reports[0],latest=True) if reports else None,
-                'previous': overview_report(reports[1]) if len(reports)>1 else None,
+        return {'snapshot': snap, 'latest': overview_report(published,snap,latest=True) if published else None,
+                'previous': overview_report(reports[1],json.loads(reports[1]['snapshot'])) if len(reports)>1 else None,
                 'last_ai': ai_payload,
                 'tickers': tickers, 'settings': {'ai': model_enabled()}, 'cross_market':compare,
-                'changes':market_changes(db,ticker_keys),
+                'changes':market_changes(db,ticker_keys,when),
                 'check': dict(check) if check else None,
                 'calendar': calendar[:12], 'server_time': store.now() }
 
@@ -187,6 +187,7 @@ def overview(lang: str = Query(default='zh', pattern='^(zh|en)$'), tz: str | Non
 def market(lang: str = Query(default='zh', pattern='^(zh|en)$'), compact: bool = False):
     result = []
     with store.session() as db:
+        db.execute('BEGIN')
         config=runtime.read(db)
         definitions=registry(db,config)
         defaults=default_market_cards(definitions)
@@ -195,14 +196,14 @@ def market(lang: str = Query(default='zh', pattern='^(zh|en)$'), compact: bool =
         if not compact:
             keys.extend(key for key in definitions if key in MARKET_HIDDEN_KEYS)
         quotes = market_quotes(db)
+        when = dt.datetime.now(store.UTC)
         for key in keys:
             series=definitions[key]
-            points = store.history(db, key, 60)
+            points = daily_history(db, key, series, 60, when)
             if series.source == 'Alpaca IEX' and not points and not runtime.secret('alpaca_key'):
                 continue
             last = points[-1] if points else None
-            item = {'key': key, **asdict(series), 'quote': quotes.get(key),
-                    'fresh': fresh(series, last) if last else False, 'clock': clock(series.market)}
+            item = market_card(key,series,points,quotes,when)
             if compact:
                 item.update(values=[p['value'] for p in points], periods=[p['period'] for p in points[-12:]],
                             last={k: last[k] for k in ('url','seen','published')} if last else None)

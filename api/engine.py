@@ -14,6 +14,7 @@ from .catalog import SERIES, registry
 from . import runtime
 from . import forecast, news, research
 from .timing import clock, fresh
+from .quotes import daily_history, market_quotes, price_observation, usable_quote
 
 RULE_VERSION = '2026.11.11'
 AI_CALLS_PER_CYCLE = 4
@@ -121,7 +122,7 @@ def merge_live_bar(rows, bar):
     if not bar or not bar.get('period') or bar.get('value') is None:
         return rows, None
     result=list(rows)
-    point={k:bar.get(k) for k in ('period','value','amount','url','source','stamp','session_date','seen')}
+    point={k:bar.get(k) for k in ('series','period','value','amount','url','source','stamp','session_date','seen')}
     point['live']=True
     if result and result[-1]['period']==point['period']:
         result[-1]={**result[-1],**point}
@@ -144,7 +145,7 @@ def market_changes(db,keys,when=None):
     when=when or dt.datetime.now(store.UTC);definitions=registry(db);changes=[]
     for key in dict.fromkeys(keys):
         if key not in definitions or key in {'au_main','silver'}:continue
-        series=definitions[key];points=store.history(db,key,24)
+        series=definitions[key];points=daily_history(db,key,series,24,when)
         if len(points)<14 or not fresh(series,points[-1],when):continue
         returns=[(after['value']/before['value']-1)*100 for before,after in zip(points,points[1:]) if before['value']]
         if len(returns)<13:continue
@@ -269,44 +270,37 @@ def translate_event_titles(items,lang='zh',*,issues=None):
     return result
 
 
-def snapshot(db,lang='zh',*,include_news=True):
+def snapshot(db,lang='zh',*,include_news=True,quotes=None,when=None):
     config=runtime.read(db); definitions=registry(db,config)
-    all_rows={key:store.history(db,key,130) for key in definitions}
+    when=when or dt.datetime.now(store.UTC)
+    all_rows={key:daily_history(db,key,series,130,when) for key,series in definitions.items()}
+    if quotes is None:
+        quotes=market_quotes(db,all_rows)
+    live_quotes={key:usable_quote(quote, all_rows[key][-1] if all_rows[key] else None, when)
+                 for key,quote in quotes.items() if key in definitions}
+    prices={}
     views=[]
     for sector in SECTORS:
         available=[key for key in sector.primary if all_rows[key]]
-        viable=[key for key in available if fresh(SERIES[key],all_rows[key][-1]) and len(all_rows[key])>=61]
+        viable=[key for key in available if fresh(SERIES[key],all_rows[key][-1],when) and len(all_rows[key])>=61]
         key=(viable or available or list(sector.primary))[0]
         rows=all_rows[key]; last=rows[-1] if rows else None
-        mark=clock(SERIES[key].market)
-        trend_rows=rows; live_point=None
-        quote=db.execute('SELECT * FROM quotes WHERE series=?',(key,)).fetchone()
-        if quote:
-            quote=dict(quote)
-            try:
-                seen=dt.datetime.fromisoformat(quote['seen'])
-                stamp=dt.datetime.fromisoformat(quote['stamp'])
-                age=dt.datetime.now(store.UTC)-seen
-                quote_fresh=dt.timedelta(0)<=age<=dt.timedelta(minutes=20) and stamp<=dt.datetime.now(store.UTC)+dt.timedelta(minutes=2)
-            except (TypeError,ValueError):quote_fresh=False
-            if quote_fresh and (not rows or quote['session_date']>=rows[-1]['period']):
-                trend_rows,live_point=merge_live_bar(rows,{**quote,'period':quote['session_date']})
-        # Kraken's five-minute candles are the live leg for the 24/7 daily crypto direction.
-        if not live_point and key in ('btc','eth'):
-            intraday=all_rows.get(key+'_5m',[])
-            if intraday and fresh(definitions[key+'_5m'],intraday[-1]):
-                bar=intraday[-1]; period=bar['period'][:10]
-                trend_rows,live_point=merge_live_bar(rows,{**bar,'period':period,'source':'Kraken 5-minute close'})
-        if live_point:
-            trend_point={k:v for k,v in {**(last or {}),'value':live_point['value'],'period':live_point['period'],'amount':live_point.get('amount'),'source':live_point.get('source'),'url':live_point.get('url'),'seen':live_point.get('seen'),'live':True}.items() if k!='id'} if last else {k:v for k,v in live_point.items() if k!='id'}
-        else:trend_point=last
-        valid=fresh(SERIES[key],last) or bool(live_point)
+        mark=clock(SERIES[key].market,when)
+        quote=live_quotes.get(key)
+        trend_rows,live_point=merge_live_bar(rows,{**quote,'series':key,'period':quote['session_date']}) if quote else (rows,None)
+        trend_point=live_point or last
+        valid=fresh(SERIES[key],last,when) or bool(live_point)
         extra=tuple(item['key'] for item in config.get('custom_sources',[]) if item['enabled'] and sector.key in item.get('sectors',[]))
         refs=list(dict.fromkeys((key,)+sector.watched+extra))
         evidence={}
+        market_prices={}
         for item in refs:
             points=all_rows[item]; value=points[-1] if points else None
-            if not value or not fresh(definitions[item],value):continue
+            if item not in prices:
+                prices[item]=price_observation(definitions[item],points,live_quotes.get(item))
+            if prices[item]:
+                market_prices[item]=prices[item]
+            if not value or not fresh(definitions[item],value,when):continue
             previous=points[-2] if len(points)>1 else None
             if item in ('fed_hike_prob','fed_cut_prob') and previous and previous.get('published')!=value.get('published'):previous=None
             if item in ('cpi_nowcast','pce_nowcast'):previous=None
@@ -323,7 +317,7 @@ def snapshot(db,lang='zh',*,include_news=True):
             state['distance_upper']=round(state['upper']-trend_rows[-1]['value'],5) if 'upper' in state else None
             state['distance_lower']=round(trend_rows[-1]['value']-state['lower'],5) if 'lower' in state else None
             frames[horizon]=state
-        view={'id':sector.key,'name':sector.name,'basis':sector.basis,'primary':key,'point':last,'trend_point':trend_point,'reference_name':SERIES[key].name,'unit':SERIES[key].unit,'next':mark['next'],'frames':frames,'evidence':evidence,'focus':sector.expectation}
+        view={'id':sector.key,'name':sector.name,'basis':sector.basis,'primary':key,'point':last,'trend_point':trend_point,'reference_name':SERIES[key].name,'unit':SERIES[key].unit,'next':mark['next'],'frames':frames,'evidence':evidence,'market_prices':market_prices,'focus':sector.expectation}
         if sector.key=='cn_rates':
             nominal=all_rows['cn10'] if evidence.get('cn10') else []
             inflation=all_rows['cncpi'] if evidence.get('cncpi') else []
@@ -332,7 +326,7 @@ def snapshot(db,lang='zh',*,include_news=True):
     if lang=='en':views=[view for view in views if view['id']!='cn_rates']
     if not include_news:
         return {'sectors':views,'version':RULE_VERSION}
-    when=dt.datetime.now(store.UTC);cutoff=when-dt.timedelta(hours=24);daily=news.window_events(db,when,lang=lang)
+    cutoff=when-dt.timedelta(hours=24);daily=news.window_events(db,when,lang=lang)
     selected={e['id'] for e in daily}
     context=[e for e in recent_events(db) if e['kind']=='official' and e['id'] not in selected and news.known_at(e,when)][:12]
     window_ids=[e['id'] for e in daily]
@@ -346,7 +340,7 @@ def effective_signature(snap):
             if not row['previous']:return None
             return int((row['value']/row['previous']-1)*100) if abs(row['value']/row['previous']-1)>=.01 else 0
         return row['id']
-    return store.digest({'lang':snap.get('lang','zh'),'version':snap['version'],'config_revision':snap.get('config_revision',''), 'sectors':[(x['id'],x['primary'],x['point']['id'] if x['point'] else None,(x.get('trend_point') or {}).get('period'),(x.get('trend_point') or {}).get('value'),(x.get('trend_point') or {}).get('amount'),[f['side'] for f in x['frames'].values()],{k:evidence_key(k,r) for k,r in x['evidence'].items()}) for x in snap['sectors']],'events':[e['id'] for e in snap['events']],'news_window_event_ids':snap.get('news_window_event_ids',snap.get('today_event_ids',[])),'research':[(e['id'],e['status']) for e in snap.get('research_sources',[])],'forecast_targets':snap.get('forecast_targets',[])})
+    return store.digest({'lang':snap.get('lang','zh'),'version':snap['version'],'config_revision':snap.get('config_revision',''), 'sectors':[(x['id'],x['primary'],x['point']['id'] if x['point'] else None,(x.get('trend_point') or {}).get('period'),(x.get('trend_point') or {}).get('value'),(x.get('trend_point') or {}).get('amount'),[f['side'] for f in x['frames'].values()],{k:evidence_key(k,r) for k,r in x['evidence'].items()}) for x in snap['sectors']],'price_facts':[{k:(p['kind'],p['session_date'],p['value'],p['previous_close']) for k,p in x.get('market_prices',{}).items()} for x in snap['sectors']],'events':[e['id'] for e in snap['events']],'news_window_event_ids':snap.get('news_window_event_ids',snap.get('today_event_ids',[])),'research':[(e['id'],e['status']) for e in snap.get('research_sources',[])],'forecast_targets':snap.get('forecast_targets',[])})
 
 
 def model_enabled(purpose='research'):
@@ -382,7 +376,7 @@ def model_call(snap, documents=(), _reference_retry=False, _reference_error=None
     for sector in snap['sectors']:
         focus=en_focus.get(sector['id'],default_en_focus) if lang=='en' else sector['focus']
         evidence={str(row['id']):{**{k:row.get(k) for k in ('name','source','value','unit','period','freq','previous','previous_period','amount','published','seen')},'name':en_series.get(key,key) if lang=='en' else row['name']} for key,row in sector['evidence'].items()}
-        body['sectors'].append({'id':sector['id'],'name':en_sectors.get(sector['id'],sector['name']) if lang=='en' else sector['name'],'directions':{k:(v['direction'] if lang=='zh' else {'偏强':'bullish','偏弱':'bearish','震荡':'range-bound','收益率上行':'yield higher','收益率下行':'yield lower','实际利率上行':'real yields higher','实际利率下行':'real yields lower','人民币走强':'yuan stronger','人民币走弱':'yuan weaker'}.get(v['direction'],v['direction'])) for k,v in sector['frames'].items()},'focus':focus,'current_trend_point':sector.get('trend_point'),'allowed_refs':sorted(row['id'] for row in sector['evidence'].values()),'data':evidence})
+        body['sectors'].append({'id':sector['id'],'name':en_sectors.get(sector['id'],sector['name']) if lang=='en' else sector['name'],'directions':{k:(v['direction'] if lang=='zh' else {'偏强':'bullish','偏弱':'bearish','震荡':'range-bound','收益率上行':'yield higher','收益率下行':'yield lower','实际利率上行':'real yields higher','实际利率下行':'real yields lower','人民币走强':'yuan stronger','人民币走弱':'yuan weaker'}.get(v['direction'],v['direction'])) for k,v in sector['frames'].items()},'focus':focus,'primary_series':sector.get('primary'),'market_prices':sector.get('market_prices',{}),'allowed_refs':sorted(row['id'] for row in sector['evidence'].values()),'data':evidence})
     rates=next((sector for sector in snap['sectors'] if sector['id']=='rates'),{'evidence':{}})['evidence']
     body['us_policy_expectations']=[{'type':('rate hike' if key=='fed_hike_prob' else 'rate cut') if lang=='en' else ('加息' if key=='fed_hike_prob' else '降息'),'meeting_date':row.get('published'),'as_of':row['period'],'probability_pct':row['value'],'previous_pct':row.get('previous'),'previous_as_of':row.get('previous_period')} for key in ('fed_hike_prob','fed_cut_prob') if (row:=rates.get(key))]
     china_rates=next((sector for sector in snap['sectors'] if sector['id']=='cn_rates'),{})
@@ -424,6 +418,20 @@ def model_call(snap, documents=(), _reference_retry=False, _reference_error=None
         body['forecast_targets']=targets
         sys+=('\nAdd forecasts for eligible targets as [sector_id, horizon, [down, flat, up], invalidation]. Probabilities are integers summing to 100; short covers the next 3 observations and swing the next 20. Use raw quote direction. Keep invalidation observable and concise; omit targets without evidence.' if lang=='en' else '\n额外输出 forecasts 数组，为 forecast_targets 的每个领域和周期给独立判断。每条格式 ["领域ID","short或swing",[下行概率,震荡概率,上行概率],"可观察的失效条件"]。概率为整数且合计100；short 为随后3个观察期，swing 为随后20个观察期。方向按原始报价，人民币为美元兑人民币，利率为收益率；概率可以不同于规则方向。优先用数字和可核验事件描述失效条件，80字以内，证据不足允许省略该条，不要补猜。')
     sys+=('\nMaximum displayed summary: %d characters including the system-generated rates context. Write only the market assessment in market_summary (maximum %d characters). Do not repeat the automatically supplied rates figures. End with a complete sentence.' if lang=='en' else '\n最终展示的市场总结最多%d个字符，含系统补充的美国实际利率和美联储加降息概率。market_summary 字段最多%d个字符，只写市场判断，不复述系统补充的数值，也不写中国实际利率，以完整句子收尾。') % (total_summary_limit,ai_summary_limit)
+    if lang == 'en':
+        sys += """
+Use the market_prices facts in the market summary and each sector narrative:
+- kind=quote is the price at stamp for session_date, relative to the feed previous_close. Use direction (1 up, -1 down, 0 flat) and change_pct as given (2.90 means +2.90%). Null means the move is unknown; do not infer an intraday move from other fields.
+- kind=daily_observation and numbered data are dated, published observations. Every daily move you mention must have its observation date in the same sentence. Group moves under one date only when their dates match. Describe dated observations and intraday quotes in separate clauses. If space is short, mention fewer markets.
+- Short and swing directions use 20 and 60 observations. If a quoted move opposes the trend, state the move and the differing trend explicitly. Use raw instrument direction for the quote (e.g. USD/CNY up means yuan weaker).
+"""
+    else:
+        sys += """
+market_prices 中的行情事实和以下规则同时适用于市场总结及各领域论点：
+- kind=quote 是 session_date 对应交易日、截至 stamp 的报价，以上游 previous_close 为基准。直接采用 direction（1 涨、-1 跌、0 持平）和 change_pct（2.90 代表 +2.90%）。null 表示涨跌未知，不从其他字段推断盘中走势。
+- kind=daily_observation 及编号证据 data 是带日期的已发布观察值。提及日线涨跌时，必须在同一句注明观测日期；同一日期的市场可合写。收盘日线和盘中报价分开表述，避免混称为报价或盘中涨跌。篇幅不够时少写几个市场。
+- 短线、波段分别指基于 20、60 期的趋势。提到报价涨跌与趋势相反的市场时，明确写出两者，例如“白银报价上涨，短线及波段趋势仍偏弱”。按品种原始报价方向描述，例如美元兑人民币上涨对应人民币走弱。
+"""
     payload={'model':connection['model'],'messages':[{'role':'system','content':sys},{'role':'user','content':store.dumps(body)}]}
     if _attempts['count']>=AI_CALLS_PER_CYCLE:raise ValueError('AI request retry limit reached')
     _attempts['count']+=1

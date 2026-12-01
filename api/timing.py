@@ -1,5 +1,6 @@
 import datetime as dt
 from functools import lru_cache
+from threading import Lock
 from zoneinfo import ZoneInfo
 import exchange_calendars as xc
 import pandas as pd
@@ -7,9 +8,14 @@ from .store import UTC
 
 CN=ZoneInfo('Asia/Shanghai')
 NY=ZoneInfo('America/New_York')
-@lru_cache(maxsize=8)
+_calendar_lock=Lock()
+
+_cached_calendar = lru_cache(maxsize=8)(xc.get_calendar)
+
 def calendar(code):
-    return xc.get_calendar(code)
+    # Calendar construction can mutate shared state inside exchange_calendars.
+    with _calendar_lock:
+        return _cached_calendar(code)
 
 def clock(market, when=None):
     t=pd.Timestamp(when or dt.datetime.now(UTC)).floor('min')
