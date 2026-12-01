@@ -1,5 +1,5 @@
-import {heatmaps, initHeatmaps} from './heatmaps.js?v=4';
-import {lang, isEnglish, setLanguage, localizeHtml, localizeLabel, marketGroupLabel} from './i18n.js?v=market-group-labels-1';
+import {heatmaps, initHeatmaps} from './heatmaps.js?v=5';
+import {lang, isEnglish, setLanguage, localizeHtml, localizeLabel, marketGroupLabel} from './i18n.js?v=seo-keywords-1';
 
 const el = (id) => document.getElementById(id);
 const main = el('main');
@@ -175,7 +175,7 @@ function overview(d){
   const calendarPanel=`<div class="aside-panel home-calendar"><div class="section-head"><h2>经济日历</h2><a class="source" href="#events">查看全部</a></div>${calendar.length?calendar.map(calendarRow).join(''):'<p class="empty">未来七天暂无已采集日程。</p>'}<small class="calendar-attribution"><a href="https://xoomar.com/markets/calendar" target="_blank" rel="noopener">Data: XOOMAR</a> · BEA、BLS 及各央行官方日程。</small></div>`;
   el('time').textContent=`${formatTime(d.server_time)} ${isEnglish()?'Local time':'当地时间'}`;
   const check=d.check, status = check?.status==='ai_error' ? latest?.mode==='ai' ? 'AI 调用失败 · 延用上次有效研判' : 'AI 调用失败 · 当前显示规则研判' : !d.settings.ai ? '规则研判 · AI 待接入' : latest?.mode==='ai' ? 'AI 研判' : 'AI 等待首轮';
-  return `${heading('市场情报','全球市场总览','短线与波段方向，关注宏观驱动和风险边界。')}
+  return `${heading('市场情报','全球市场总览','全球股市、债券、外汇、黄金白银、能源与加密资产行情，结合宏观经济数据、经济日历和 AI 市场研判。')}
   <div class="tickers">${d.tickers.map(ticker).join('')}</div>${crossMarket?`<section class="cross-market"><div class="section-head"><h2>跨市场对照</h2><span class="quiet">各市场独立显示观测时点</span></div><div class="cross-grid">${crossMarket}</div></section>`:''}
   <div class="over-grid"><section><div class="section-head"><div><h2>方向与反转</h2><p>方向、证据与市场结构。</p></div>${chip(status,d.settings.ai&&latest?.mode==='ai'?'up':'flat')}</div>
   <div class="sector-list">${records.map(({s,revised,prior})=>sectorCard(s,sameFrame(s,revised)&&s.point?.id===revised?.point?.id?latest?.narrative[s.id]:null,prior,false,d.last_ai?.ai_forecasts||[])).join('')}</div></section>
@@ -421,6 +421,12 @@ const englishContentObserver=new MutationObserver(records=>{
 englishContentObserver.observe(main,{childList:true,subtree:true});
 function setPageLanguage(){
   document.documentElement.lang=isEnglish()?'en':'zh-CN';
+  const seoTitle=isEnglish()?'GloMAV | Global Market Data & AI Analysis':'GloMAV｜全球金融市场行情与 AI 研判';
+  const seoDescription=isEnglish()?'Explore major global equity indexes, bonds, currencies, precious metals, energy and crypto, alongside macroeconomic data, an economic calendar, key events and AI market analysis.':'GloMAV（Global Market AI View）聚合美国、中国及全球主要股市、债券、外汇、黄金白银、能源和加密资产行情，提供宏观经济数据、经济日历、重点事件与中英文 AI 市场研判。';
+  document.title=seoTitle;
+  document.querySelector('meta[name="description"]')?.setAttribute('content',seoDescription);
+  document.querySelector('meta[property="og:title"]')?.setAttribute('content',seoTitle);
+  document.querySelector('meta[property="og:description"]')?.setAttribute('content',seoDescription);
   timeFormat=new Intl.DateTimeFormat(isEnglish()?'en-US':'zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
   numbers=new Intl.NumberFormat(isEnglish()?'en-US':'zh-CN',{maximumFractionDigits:4});
   languageSwitch.value=lang;

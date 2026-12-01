@@ -1,8 +1,8 @@
 const views = [
   {id:'economy', title:'宏观经济地图', url:'https://cn.tradingview.com/markets/world-economy/charts-global-trends/'},
+  {id:'forex', title:'外汇热力图', url:'https://cn.tradingview.com/markets/currencies/cross-rates-heat-map/'},
   {id:'stocks', title:'股票热力图', url:'https://cn.tradingview.com/heatmap/stock/'},
   {id:'crypto', title:'加密货币热力图', url:'https://cn.tradingview.com/heatmap/crypto/'},
-  {id:'forex', title:'外汇热力图', url:'https://cn.tradingview.com/markets/currencies/cross-rates-heat-map/'},
 ];
 export function heatmaps(lang='zh') {
   const english=lang==='en',locale=english?'en':'cn';
