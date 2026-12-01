@@ -1,5 +1,5 @@
 import {heatmaps, initHeatmaps} from './heatmaps.js?v=4';
-import {lang, isEnglish, setLanguage, localizeHtml, localizeLabel} from './i18n.js?v=cross-values-2';
+import {lang, isEnglish, setLanguage, localizeHtml, localizeLabel, marketGroupLabel} from './i18n.js?v=market-group-labels-1';
 
 const el = (id) => document.getElementById(id);
 const main = el('main');
@@ -122,7 +122,7 @@ function sectorCard(s, narrative, old, historical=false, forecasts=[]){
       <span class="sector-direction"><small>2–6 周</small>${chip(w.direction,accent(w))}</span>
       <span class="sector-state">${esc(status)} <b aria-hidden="true">⌄</b></span>
     </summary><div class="sector-body">
-    ${forecastPanel(forecasts.filter(x=>x.sector===s.id),s.trend_point||s.point)}<div class="research"><div><h4>核心论点</h4><p>${esc(narrative?.thesis || '当前规则方向见上方。')}</p></div><div><h4>反证与观察</h4><p>${esc(narrative?.counter || s.focus)}</p></div><div><h4>条件式行动</h4><p>${esc(narrative?.action || '等待下一次研判。')}</p></div></div>
+    ${forecastPanel(forecasts.filter(x=>x.sector===s.id),s.trend_point||s.point)}<div class="research"><div><h4>核心论点</h4><p>${esc(narrative?.thesis || '当前规则方向见上方。')}</p></div><div><h4>反证与观察</h4><p>${esc(narrative?.counter || s.focus)}</p></div><div><h4>${historical?'行动建议':'条件式行动'}</h4><p>${esc(narrative?.action || '等待下一次研判。')}</p></div></div>
     <div class="triggers"><div><h4>短线触发条件 · ${f.window} 期</h4>${condition(f,s.unit,historical?null:s.next,false)}</div><div><h4>波段触发条件 · ${w.window} 期</h4>${condition(w,s.unit,historical?null:s.next,false)}</div></div>
     <div class="evidence"><h4>数据证据</h4>${(refs.length?refs:rows.slice(0,5)).map(p=>`<span>${link(p.url,p.name,false)} <b>${fmt(p.value)} ${esc(p.unit)}</b> <small>${formatTime(p.period)} · ${esc(p.source)}</small></span>`).join('')||'<span class="quiet">等候可用数据。</span>'}</div>
     </div></details>`;
@@ -166,7 +166,7 @@ function overview(d){
   <div class="tickers">${d.tickers.map(ticker).join('')}</div>${crossMarket?`<section class="cross-market"><div class="section-head"><h2>跨市场对照</h2><span class="quiet">各市场独立显示观测时点</span></div><div class="cross-grid">${crossMarket}</div></section>`:''}
   <div class="over-grid"><section><div class="section-head"><div><h2>方向与反转</h2><p>方向、证据与市场结构。</p></div>${chip(status,d.settings.ai&&latest?.mode==='ai'?'up':'flat')}</div>
   <div class="sector-list">${records.map(({s,revised,prior})=>sectorCard(s,sameFrame(s,revised)&&s.point?.id===revised?.point?.id?latest?.narrative[s.id]:null,prior,false,d.last_ai?.ai_forecasts||[])).join('')}</div></section>
-  <aside><div class="aside-panel"><h2>重点变化</h2>${notes.map(([title,body,url])=>`<div class="note"><b>${esc(title)}</b><p>${url?link(url,body,false):esc(body)}</p></div>`).join('')||'<p class="empty">等待首轮采集。</p>'}</div>
+  <aside><div class="aside-panel"><h2>重点变化</h2>${notes.map(([title,body,url])=>`<div class="note"><b>${esc(title)}</b><p>${url?link(url,body,false):esc(body)}</p></div>`).join('')||`<p class="empty">${isEnglish()?'No unusual market moves detected.':'暂未检测到明显行情异动。'} <a class="source" href="#events">${isEnglish()?'View key events':'查看重点事件'}</a></p>`}</div>
   <div class="aside-panel"><h2>研判状态</h2><dl><dt>最近检查</dt><dd>${formatTime(check?.stamp)}</dd><dt>最近发布</dt><dd>${formatTime(latest?.stamp)}</dd><dt>规则版本</dt><dd class="mono">${esc(d.snapshot.version)}</dd>${d.last_ai&&latest?.mode!=='ai'?`<dt>上次 AI 研判</dt><dd>${formatTime(d.last_ai.stamp)}</dd>`:''}</dl>${check?.status==='unchanged'?'<p class="quiet">证据未变，维持上轮研判。</p>':''}<a class="source" href="#reports">查看历史研判</a></div>${calendarPanel}</aside></div>`;
 }
 function marketCard(s){
@@ -217,9 +217,8 @@ function market(d){
     if(!groups.has(series.group))groups.set(series.group,[]);
     groups.get(series.group).push(series);
   }
-  const groupLabel=g=>g==='利率'?(isEnglish()?'Bonds':'债券'):g;
-  return `${heading('资产与指标','市场与宏观','优先显示最新可用报价，报价可能延迟。其余指标按来源公布时间更新。')}<div class="filters" aria-label="按领域筛选"><button class="selected" data-group="all">全部</button>${[...groups.keys()].map(g=>`<button data-group="${esc(g)}">${esc(groupLabel(g))}</button>`).join('')}</div>
-  ${[...groups].map(([g,series])=>`<section class="market-section" data-market-group="${esc(g)}"><h2>${esc(groupLabel(g))}</h2><div class="market-grid">${series.map(marketCard).join('')}</div></section>`).join('')||(isEnglish()?'<p class="empty">No market cards to display.</p>':'<p class="empty">暂无显示的市场卡片。</p>')}
+  return `${heading('资产与指标','市场与宏观','优先显示最新可用报价，报价可能延迟。其余指标按来源公布时间更新。')}<div class="filters" aria-label="按领域筛选"><button class="selected" data-group="all">全部</button>${[...groups.keys()].map(g=>`<button data-group="${esc(g)}">${esc(marketGroupLabel(g))}</button>`).join('')}</div>
+  ${[...groups].map(([g,series])=>`<section class="market-section" data-market-group="${esc(g)}"><h2>${esc(marketGroupLabel(g))}</h2><div class="market-grid">${series.map(marketCard).join('')}</div></section>`).join('')||(isEnglish()?'<p class="empty">No market cards to display.</p>':'<p class="empty">暂无显示的市场卡片。</p>')}
   `;
 }
 function directionalSummary(text, marks=[], extraClass=''){
