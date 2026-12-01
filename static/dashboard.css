@@ -20,6 +20,15 @@
   border-color: #7991ac;
   color-scheme: dark;
 }
+.top .github-link {
+  display: inline-grid;
+  flex: 0 0 auto;
+  place-items: center;
+  inline-size: 32px;
+  block-size: 44px;
+  color: #d6e0ee;
+}
+.top .github-link:hover { color: #fff; }
 .top-inner nav { gap: 8px; }
 .top-inner nav a { min-height: 44px; padding-inline: 10px; color: #d6e0ee; }
 .top-inner nav a:hover { background: transparent; color: #fff; }

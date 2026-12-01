@@ -1,7 +1,7 @@
 const labels = {
   '美国国债 10Y–2Y 利差':'U.S. Treasury 10Y–2Y Spread','欧元区 AAA 国债 · 10 年期即期收益率':'Euro Area AAA Bonds · 10-Year Spot Yield','基点':'bp',
   '市场总览':'Overview','市场与宏观':'Markets & Macro','市场热力图':'Market Heatmaps','重点事件':'Key Events','AI研判':'AI Research','历史记录':'History',
-  '全球金融AI看板':'Global Market AI View','市场情报':'Market Intelligence','全球市场总览':'Global Markets','短线与波段方向，关注宏观驱动和风险边界。':'Short- and medium-term trends, macro drivers and risk boundaries.','全球股市、债券、外汇、黄金白银、能源与加密资产行情，结合宏观经济数据、经济日历和 AI 市场研判。':'Global equities, bonds, FX, gold and silver, energy and crypto, alongside macroeconomic data, an economic calendar and AI market analysis.',
+  '全球金融AI看板':'Global Market AI View','市场情报':'Market Intelligence','全球市场总览':'Global Markets','短线与波段方向，关注宏观驱动和风险边界。':'Short- and medium-term trends, macro drivers and risk boundaries.','免费开源的 AI 全球市场研判看板。结合行情、宏观数据和重点新闻，追踪市场方向、反转条件与风险。':'A free, open-source AI dashboard for global markets. Follow market direction, reversal conditions, and risks using prices, macro data, and key news.',
   '优先显示最新可用报价，报价可能延迟。其余指标按来源公布时间更新。':'Shows the latest available quotes, which may be delayed. Other indicators follow the source publication schedule.',
   'EIA 现货基准按周发布日度数据。':'EIA publishes daily spot benchmarks in a weekly release.',
   'EIA 按周发布商业原油库存。':'EIA publishes commercial crude inventories weekly.',
