@@ -184,8 +184,9 @@ function overview(d){
   <div class="tickers">${d.tickers.map(ticker).join('')}</div>${crossMarket?`<section class="cross-market"><div class="section-head"><h2>跨市场对照</h2><span class="quiet">各市场独立显示观测时点</span></div><div class="cross-grid">${crossMarket}</div></section>`:''}
   <div class="over-grid"><section><div class="section-head"><div><h2>方向与反转</h2><p>方向、证据与市场结构。</p></div>${chip(status,d.settings.ai&&latest?.mode==='ai'?'up':'flat')}</div>
   <div class="sector-list">${records.map(({s,revised,prior})=>sectorCard(s,sameFrame(s,revised)&&s.point?.id===revised?.point?.id?latest?.narrative[s.id]:null,prior,false,d.last_ai?.ai_forecasts||[])).join('')}</div></section>
-  <aside><div class="aside-panel"><h2>重点变化</h2>${notes.map(([title,body,url])=>`<div class="note"><b>${esc(title)}</b><p>${url?link(url,body,false):esc(body)}</p></div>`).join('')||`<p class="empty">${isEnglish()?'No unusual market moves detected.':'暂未检测到明显行情异动。'} <a class="source" href="#events">${isEnglish()?'View key events':'查看重点事件'}</a></p>`}</div>
-  ${overviewAdvice(d.last_ai)}<div class="aside-panel"><h2>研判状态</h2><dl><dt>最近检查</dt><dd>${formatTime(check?.stamp)}</dd><dt>最近发布</dt><dd>${formatTime(latest?.stamp)}</dd>${d.last_ai&&latest?.mode!=='ai'?`<dt>上次 AI 研判</dt><dd>${formatTime(d.last_ai.stamp)}</dd>`:''}</dl>${check?.status==='unchanged'?'<p class="quiet">证据未变，维持上轮研判。</p>':''}<a class="source" href="#reports">查看历史研判</a></div>${calendarPanel}</aside></div>`;
+  <aside><div class="aside-panel"><h2>研判状态</h2><dl><dt>最近检查</dt><dd>${formatTime(check?.stamp)}</dd><dt>最近发布</dt><dd>${formatTime(latest?.stamp)}</dd>${d.last_ai&&latest?.mode!=='ai'?`<dt>上次 AI 研判</dt><dd>${formatTime(d.last_ai.stamp)}</dd>`:''}</dl>${check?.status==='unchanged'?'<p class="quiet">证据未变，维持上轮研判。</p>':''}<a class="source" href="#reports">查看历史研判</a></div>
+  <div class="aside-panel"><h2>重点变化</h2>${notes.map(([title,body,url])=>`<div class="note"><b>${esc(title)}</b><p>${url?link(url,body,false):esc(body)}</p></div>`).join('')||`<p class="empty">${isEnglish()?'No unusual market moves detected.':'暂未检测到明显行情异动。'} <a class="source" href="#events">${isEnglish()?'View key events':'查看重点事件'}</a></p>`}</div>
+  ${overviewAdvice(d.last_ai)}${calendarPanel}</aside></div>`;
 }
 function marketCard(s){
   const quote=cardQuote(s),p=s.points.at(-1);
