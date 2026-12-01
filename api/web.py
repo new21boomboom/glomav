@@ -1,6 +1,7 @@
 import datetime as dt
 import json
 import os
+import re
 from dataclasses import asdict
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -115,6 +116,24 @@ def overview_report(row, *, latest=False):
     return result
 
 
+def overview_ai_summary(row, lang):
+    summary = json.loads(row['market_summary'] or 'null')
+    if not isinstance(summary, str):
+        return []
+    labels = r'Outlook|Action' if lang == 'en' else r'预测|建议'
+    matches = list(re.finditer(rf'(?:^|(?<=[\s。！？.!?；;]))({labels})[：:]', summary, re.IGNORECASE))
+    marks = json.loads(row['market_summary_directions'] or '[]') or []
+    sections = []
+    for i, match in enumerate(matches):
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(summary)
+        text = summary[match.start():end].strip()
+        if not summary[match.end():end].strip():
+            continue
+        sections.append({'text': text, 'directions': [mark for mark in marks
+                         if isinstance(mark, dict) and mark.get('quote') and mark['quote'] in text]})
+    return sections
+
+
 def overview_points(rows):
     return [{'period': row['period'], 'value': row['value']} for row in rows]
 
@@ -142,8 +161,11 @@ def overview(lang: str = Query(default='zh', pattern='^(zh|en)$'), tz: str | Non
         calendar = merge_calendar_events([event for event in recent_events(db, 600, 7, local_zone)
                     if event['kind'] == 'calendar'
                     and today.isoformat() <= event['stamp'][:10] <= calendar_end])
-        previous_ai = db.execute("SELECT id,stamp FROM reports WHERE mode='ai' AND lang=? ORDER BY id DESC LIMIT 1",(lang,)).fetchone()
-        ai_payload = {'stamp': previous_ai['stamp'], 'ai_forecasts': translated_forecasts(db,previous_ai['id'],lang)} if previous_ai else None
+        previous_ai = db.execute("SELECT id,stamp,narrative->'market_summary' AS market_summary,"
+                                 "narrative->'market_summary_directions' AS market_summary_directions "
+                                 "FROM reports WHERE mode='ai' AND lang=? ORDER BY id DESC LIMIT 1",(lang,)).fetchone()
+        ai_payload = {'stamp': previous_ai['stamp'], 'ai_forecasts': translated_forecasts(db,previous_ai['id'],lang),
+                      'summary_sections': overview_ai_summary(previous_ai,lang)} if previous_ai else None
         compare={}
         for key in config.get('cross_market',runtime.DEFAULT_CROSS_MARKET):
             if key not in definitions:continue

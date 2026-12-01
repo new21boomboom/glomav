@@ -148,6 +148,26 @@ class AdminTests(unittest.TestCase):
         self.assertEqual(result['total'],1)
         self.assertEqual(result['page'][0]['title_en'],'Translation 24')
 
+    def test_overview_shows_outlook_and_advice_from_latest_ai_by_language(self):
+        examples = {
+            'zh': ('现状：行情分化。预测：美元可能回升。建议：等待确认。', '美元可能回升',
+                   ['预测：美元可能回升。', '建议：等待确认。']),
+            'en': ('Now: Markets are mixed. Outlook: USD may rebound. Action: Wait for confirmation.',
+                   'USD may rebound', ['Outlook: USD may rebound.', 'Action: Wait for confirmation.']),
+        }
+        with store.session() as db:
+            for lang, (summary, quote, _) in examples.items():
+                for mode, text in [('ai', summary), ('rules', 'Rules only')]:
+                    narrative = {'market_summary': text, 'market_summary_directions': [{'quote': quote, 'direction': 'up'}]}
+                    db.execute('INSERT INTO reports(stamp,mode,snapshot,narrative,lang) VALUES(?,?,?,?,?)',
+                               (store.now(),mode,'{"sectors":[]}',json.dumps(narrative),lang))
+        for lang, (_, quote, expected) in examples.items():
+            result = self.client.get('/api/overview', params={'lang': lang}).json()
+            sections = result['last_ai']['summary_sections']
+            self.assertEqual([section['text'] for section in sections], expected)
+            self.assertEqual(sections[0]['directions'], [{'quote': quote, 'direction': 'up'}])
+            self.assertEqual(sections[1]['directions'], [])
+
     def test_overview_is_compact_without_changing_report_detail(self):
         seen=store.now()
         sector={'id':'us','primary':'sp500','point':{'id':42,'value':5000},
@@ -167,7 +187,8 @@ class AdminTests(unittest.TestCase):
             self.assertEqual(result['latest']['snapshot']['sectors'][0]['point'],{'id':42})
             self.assertEqual(result['previous']['snapshot']['sectors'][0]['frames']['short'],{'side':1})
             self.assertEqual(result['latest']['narrative'],{'us':{'thesis':'Keep the thesis','refs':[42]}})
-            self.assertEqual(set(result['last_ai']),{'stamp','ai_forecasts'})
+            self.assertEqual(set(result['last_ai']),{'stamp','ai_forecasts','summary_sections'})
+            self.assertEqual(result['last_ai']['summary_sections'],[])
             report_id=2 if lang=='zh' else 4
             detail=self.client.get(f'/api/reports/{report_id}',params={'lang':lang}).json()
             self.assertEqual(detail['snapshot'],full)
