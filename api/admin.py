@@ -1,4 +1,5 @@
 """Private management endpoints and single administrator sessions."""
+import asyncio
 import datetime as dt
 import hashlib, hmac, json, secrets, sqlite3
 import requests
@@ -6,7 +7,8 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from pathlib import Path
-from . import store, runtime, custom, analysis_run, translation_run
+from . import store, runtime, custom, analysis_run, translation_run, source_audit, source_failover
+from .source_inventory import inventory, public_url
 
 router=APIRouter()
 COOKIE='finboard_admin'
@@ -148,6 +150,98 @@ def start_translation(background:BackgroundTasks,user=Depends(auth)):
         raise
     return {'busy':True,'run':state}
 
+@router.get('/api/admin/source-audit-run')
+def source_audit_status(response:Response,user=Depends(auth)):
+    response.headers['Cache-Control']='no-store'
+    return source_audit.status()
+
+
+@router.post('/api/admin/source-audit-run',status_code=202)
+def start_source_audit(background:BackgroundTasks,user=Depends(auth)):
+    lock=source_audit.acquire()
+    if lock is None:
+        raise HTTPException(409,'已有数据源巡检在运行。')
+    try:
+        ident=source_audit.start('manual')
+        background.add_task(source_audit.run,lock,ident,'manual')
+    except BaseException:
+        lock.close()
+        raise
+    return {'busy':True,'id':ident}
+
+
+@router.post('/api/admin/source-backups')
+async def verify_source_backup(request:Request,user=Depends(auth)):
+    payload=await body(request)
+    current=runtime.read()
+    try:
+        entry=await asyncio.to_thread(source_failover.prepare,payload,current)
+    except (ValueError,KeyError) as exc:
+        detail=str(exc) if str(exc) in ('stale_quote','not_expected','invalid_previous_close',
+            'Backup observation is stale','Backup quote is older than the latest stored quote',
+            'At least three comparable overlapping observations are required','Prior close does not match the existing series','This observation frequency is not supported for failover',
+            'Contract-specific policy probabilities need a dedicated adapter',
+            'Confirm instrument, venue, unit, currency, frequency and time basis',
+            'Choose an enabled market data collector and one of its series','Unsupported built-in backup for this series',
+            'Choose a disabled JSON mapping with a different host and matching group, unit and frequency',
+            'Supply the previous-close and trading-session JSON paths','Previous-close mismatch') else 'Backup sample did not pass validation'
+        raise HTTPException(422,detail)
+    except Exception as exc:
+        raise HTTPException(422,'Backup sample failed: '+source_failover.describe_error(exc))
+    key=entry['task']+':'+entry['series']
+    if payload.get('save') is True:
+        with store.session() as db:
+            db.execute('BEGIN IMMEDIATE')
+            config=runtime.read(db)
+            if source_failover.state(db,key).get('active'):
+                raise HTTPException(409,'Switch back to the primary source before changing this backup')
+            if (config.get('custom_sources')!=current.get('custom_sources') or config.get('sources')!=current.get('sources')
+                or config.get('source_backups',{}).get(key)!=current.get('source_backups',{}).get(key)):
+                raise HTTPException(409,'Source configuration changed; verify again')
+            backups=config.setdefault('source_backups',{})
+            if any(target!=key and existing['series']==entry['series'] and existing['kind']==entry['kind'] for target,existing in backups.items()):
+                raise HTTPException(422,'This series already has a registered backup for this input type')
+            backups[key]=entry
+            source_failover.save(db,key,{})
+            source_failover.record(db,key,'registered','sample_verified',entry['provider'],entry['period'])
+            runtime.write(db,config)
+    return {'target':key,'backup':{k:v for k,v in entry.items() if k not in ('revision','url')},'saved':payload.get('save') is True}
+
+
+@router.post('/api/admin/source-backups/{target}/switch-back')
+async def switch_source_back(target:str,user=Depends(auth)):
+    from .worker import tasks
+    with store.session() as db:
+        db.execute('BEGIN IMMEDIATE')
+        config=runtime.read(db)
+        entry=config.get('source_backups',{}).get(target)
+        prior=source_failover.state(db,target)
+        if not entry or not prior.get('active') or prior.get('recovered',0)<2 or not source_failover.can_switch(prior):
+            raise HTTPException(409,'Primary source must pass two fresh, current checks before switching back')
+        task=next((task for task in tasks(config) if task.key==entry['task'] and task.enabled),None)
+        if not task:
+            raise HTTPException(409,'Primary collector is disabled')
+        source_failover.save(db,target,{'active':False,'failures':0,'recovered':0,'switched_back':store.now()})
+        source_failover.record(db,target,'failback','admin_confirmed',task.name,prior['primary_period'])
+    return {'ok':True}
+
+
+@router.delete('/api/admin/source-backups/{target}')
+def delete_source_backup(target:str,user=Depends(auth)):
+    with store.session() as db:
+        db.execute('BEGIN IMMEDIATE')
+        config=runtime.read(db)
+        if target not in config.get('source_backups',{}):
+            raise HTTPException(404,'Backup not found')
+        if source_failover.state(db,target).get('active'):
+            raise HTTPException(409,'Switch back to the primary source before removing this backup')
+        entry=config['source_backups'].pop(target)
+        db.execute('DELETE FROM source_failovers WHERE target=?',(target,))
+        source_failover.record(db,target,'removed','admin_removed',entry['provider'],None)
+        runtime.write(db,config)
+    return {'ok':True}
+
+
 def view(config,db):
     from .catalog import registry, default_market_cards
     from .worker import tasks
@@ -159,12 +253,28 @@ def view(config,db):
     translation_model.pop('api_key')
     translation_model['key_configured']=bool(runtime.secret('translation_ai_key',config) if 'translation_ai' in config else runtime.secret('ai_key',config))
     translation_model['inherited']='translation_ai' not in config
+    audit_model=runtime.model(config,'source_audit')
+    audit_model['key_configured']=bool(audit_model.pop('api_key'))
+    audit_model['inherited']='source_audit_ai' not in config
+    backups=[]
+    for target,entry in config.get('source_backups',{}).items():
+        status=source_failover.state(db,target)
+        address=entry['url']
+        backups.append({**{k:v for k,v in entry.items() if k not in ('revision','url')}, **status,
+                        'target':target,'can_switch':source_failover.can_switch(status),'url':address})
     last={row['name']:dict(row) for row in db.execute('SELECT * FROM jobs')}
     sources=[]
     for task in tasks(config):
         detail=last.get(task.key,{})
+        info=inventory(task.key,config)
+        addresses=info.addresses()
+        if task.key.startswith('custom_'):
+            mapping=next(item for item in config['custom_sources'] if item['key']==task.key)
+            addresses=[{**address,'url':source_failover.mask_custom_url(address['url'],mapping['auth_type']!='none')} for address in addresses]
         sources.append({'key':task.key,'name':task.name,'interval':task.every,'enabled':task.enabled,
             'desired_enabled':config.get('sources',{}).get(task.key,{}).get('enabled',task.enabled if task.key.startswith('custom_') else True),
+            'addresses':addresses,'kind':info.kind,'series':list(info.series),
+            'backups':[backup for backup in backups if backup['task']==task.key],
             'configured':task.key not in ('alpaca','alpaca_live') or bool(runtime.secret('alpaca_key',config) and runtime.secret('alpaca_secret',config)),
             **{k:detail.get(k) for k in ('checked','success','error','failures')}})
     customs=[]
@@ -184,11 +294,13 @@ def view(config,db):
         'tickers':config.get('tickers',runtime.DEFAULT_TICKERS),
         'cross_market':config.get('cross_market',runtime.DEFAULT_CROSS_MARKET),
         'market_cards':market_layout,
-        'series':[{'key':key,'name':s.name,'group':s.group,'unit':s.unit} for key,s in definitions.items()],
+        'series':[{'key':key,'name':s.name,'group':s.group,'unit':s.unit,'freq':s.freq} for key,s in definitions.items()],
         'sources':sources,'custom_sources':customs,'groups':list(custom.MARKET_GROUP_ORDER),
         'sectors':[{'key':s.key,'name':s.name} for s in SECTORS],
         'alpaca':{'key_configured':bool(runtime.secret('alpaca_key',config)),'secret_configured':bool(runtime.secret('alpaca_secret',config))},
-        'translation_ai':translation_model,
+        'translation_ai':translation_model,'source_audit_ai':audit_model,'source_backups':backups,
+        'backup_adapters':{s['key']:{key:[{'id':adapter,'label':label} for adapter,label,_ in source_failover.builtins(s['key'],key,s['kind'])]
+            for key in s['series'] if key in definitions and source_failover.supported(key,s['kind'],definitions[key])} for s in sources if s['enabled'] and s['kind'] in ('history','quote','intraday')},
         'ai_status':dict(check) if check else None,'ai_status_en':dict(check_en) if check_en else None,
         'translation_interval':int(store.setting(db,'translation_interval',5)),
         'translation_status':{k:ai_job.get(k) for k in ('checked','success','error','failures')},
@@ -208,7 +320,7 @@ def apply_settings(data,config,db):
         interval=int(data['interval'])
         if interval<5 or interval>10080 or interval%5:raise ValueError('检查频率须为 5 至 10080 分钟，且为 5 的倍数')
         store.set_setting(db,'interval',interval)
-    for field,purpose,secret_name in (('ai','research','ai_key'),('translation_ai','translation','translation_ai_key')):
+    for field,purpose,secret_name in (('ai','research','ai_key'),('translation_ai','translation','translation_ai_key'),('source_audit_ai','source_audit','source_audit_ai_key')):
         if field not in data:continue
         profile=data[field]
         previous=runtime.model(config,purpose)
@@ -224,14 +336,13 @@ def apply_settings(data,config,db):
             raise ValueError('更换 API 域名时请重新填写密钥')
         if token:config.setdefault('secrets',{})[secret_name]=runtime.seal(token)
         elif profile.get('clear_key'):config.setdefault('secrets',{})[secret_name]=''
-        elif previous['api_key'] and secret_name=='translation_ai_key' and secret_name not in config.get('secrets',{}):
+        elif previous['api_key'] and purpose!='research' and secret_name not in config.get('secrets',{}):
             config.setdefault('secrets',{})[secret_name]=runtime.seal(previous['api_key'])
         if purpose=='research':
             saved['enabled']=bool(profile.get('enabled',previous['enabled']))
             changed=changed or saved!={key:previous[key] for key in saved} or bool(token) or bool(profile.get('clear_key'))
         else:
             saved['enabled']=bool(profile.get('enabled',previous['enabled']))
-            changed=changed or ('translation_ai' not in config or saved!=config.get('translation_ai') or bool(token) or bool(profile.get('clear_key')))
         config[field]=saved
     if 'prompts' in data:
         prompts=dict(data['prompts'])
@@ -292,7 +403,7 @@ def apply_settings(data,config,db):
 
 def model_settings(data,config,require_model=True):
     purpose=data.get('profile')
-    if purpose not in ('research','translation'):raise ValueError('模型用途无效')
+    if purpose not in ('research','translation','source_audit'):raise ValueError('模型用途无效')
     previous=runtime.model(config,purpose)
     base=str(data.get('base_url',previous['base_url'])).strip()
     model=str(data.get('model',previous['model'])).strip()
@@ -386,10 +497,16 @@ async def preview(request:Request,user=Depends(auth)):
         return {'count':len(rows),'points':[{'period':r[1],'value':r[2]} for r in rows[-10:]]}
     except Exception:raise HTTPException(422,'预览失败：请检查公网 HTTPS 地址、认证和字段映射；响应须为有效 JSON，且不超过 2 MB')
 
+def require_research_sectors(value):
+    if value['enabled'] and not value['sectors']:
+        raise HTTPException(422,'请至少选择一个 AI 研判领域。仅作备用的映射可以保持停用。')
+
+
 @router.post('/api/admin/sources')
 async def create_source(request:Request,user=Depends(auth)):
     value=await source_input(request)
     value['key']='custom_'+secrets.token_hex(6)
+    require_research_sectors(value)
     if value['enabled'] and value['auth_type']!='none' and not value.get('auth_secret'):raise HTTPException(422,'请先配置接口密钥')
     with store.session() as db:
         db.execute('BEGIN IMMEDIATE');config=runtime.read(db)
@@ -403,9 +520,19 @@ async def update_source(key:str,request:Request,user=Depends(auth)):
     current=runtime.read();existing=next((x for x in current.get('custom_sources',[]) if x['key']==key),None)
     if not existing:raise HTTPException(404,'数据源不存在')
     value=await source_input(request,existing)
+    require_research_sectors(value)
     if value['enabled'] and value['auth_type']!='none' and not value.get('auth_secret'):raise HTTPException(422,'请先配置接口密钥')
     with store.session() as db:
         db.execute('BEGIN IMMEDIATE');config=runtime.read(db)
+        if value!=existing and any((entry.get('custom')==key or entry['task']==key) and source_failover.state(db,target).get('active')
+                for target,entry in config.get('source_backups',{}).items()):
+            raise HTTPException(409,'Switch back to the primary before modifying an active backup mapping')
+        if value!=existing:
+            for target,entry in list(config.get('source_backups',{}).items()):
+                if entry.get('custom')==key or entry['task']==key:
+                    config['source_backups'].pop(target)
+                    db.execute('DELETE FROM source_failovers WHERE target=?',(target,))
+                    source_failover.record(db,target,'removed','mapping_changed',entry['provider'],None)
         config['custom_sources']=[value if x['key']==key else x for x in config.get('custom_sources',[])]
         config['analysis_revision']=secrets.token_hex(8);runtime.write(db,config)
     return {'ok':True}

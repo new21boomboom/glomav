@@ -38,6 +38,10 @@ def init():
         CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, fingerprint TEXT UNIQUE, title TEXT, stamp TEXT, source TEXT, url TEXT, kind TEXT, topic TEXT, seen TEXT);
         CREATE TABLE IF NOT EXISTS jobs(name TEXT PRIMARY KEY, checked TEXT, success TEXT, error TEXT, failures INTEGER DEFAULT 0);
         CREATE TABLE IF NOT EXISTS config(key TEXT PRIMARY KEY,value TEXT);
+        CREATE TABLE IF NOT EXISTS cpi_unavailable(series TEXT PRIMARY KEY, period TEXT NOT NULL, baseline TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS source_audits(id INTEGER PRIMARY KEY, started TEXT NOT NULL, finished TEXT, status TEXT NOT NULL, result TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS source_failovers(target TEXT PRIMARY KEY,state TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS source_switches(id INTEGER PRIMARY KEY,target TEXT NOT NULL,stamp TEXT NOT NULL,action TEXT NOT NULL,reason TEXT,provider TEXT,period TEXT);
         CREATE TABLE IF NOT EXISTS reports(id INTEGER PRIMARY KEY, stamp TEXT, mode TEXT, signature TEXT, snapshot TEXT, narrative TEXT, lang TEXT NOT NULL DEFAULT 'zh');
         CREATE TABLE IF NOT EXISTS report_translations(report INTEGER PRIMARY KEY, narrative_en TEXT NOT NULL, forecast_en TEXT NOT NULL DEFAULT '[]', FOREIGN KEY(report) REFERENCES reports(id) ON DELETE CASCADE);
         CREATE TABLE IF NOT EXISTS checks(id INTEGER PRIMARY KEY, stamp TEXT, status TEXT, report INTEGER, detail TEXT, lang TEXT NOT NULL DEFAULT 'zh');
@@ -50,6 +54,10 @@ def init():
         CREATE INDEX IF NOT EXISTS ai_forecast_report ON ai_forecasts(report);
         CREATE INDEX IF NOT EXISTS ai_forecast_pending ON ai_forecasts(series,period) WHERE realised IS NULL;
         ''')
+        if 'provider' not in {row['name'] for row in db.execute('PRAGMA table_info(jobs)')}:
+            db.execute('ALTER TABLE jobs ADD COLUMN provider TEXT')
+        if 'source' not in {row['name'] for row in db.execute('PRAGMA table_info(obs)')}:
+            db.execute('ALTER TABLE obs ADD COLUMN source TEXT')
         quote_columns={row['name'] for row in db.execute('PRAGMA table_info(quotes)')}
         if 'amount' not in quote_columns: db.execute('ALTER TABLE quotes ADD COLUMN amount REAL')
         event_columns={row['name'] for row in db.execute('PRAGMA table_info(events)')}
@@ -82,13 +90,13 @@ def init():
         db.execute('CREATE INDEX IF NOT EXISTS ai_forecast_report ON ai_forecasts(report)')
         db.execute('CREATE INDEX IF NOT EXISTS ai_forecast_pending ON ai_forecasts(series,period) WHERE realised IS NULL')
 
-def put(db,series,period,value,url,amount=None,published=None,*,allowed=None):
+def put(db,series,period,value,url,amount=None,published=None,*,allowed=None,source=None):
     value=float(value)
     from .catalog import registry
     if (series not in (allowed if allowed is not None else SERIES) and series not in registry(db)) or not math.isfinite(value) or urlparse(url).scheme not in ('http','https'): raise ValueError('invalid observation')
-    prev=db.execute('SELECT value,amount,published,id FROM obs WHERE series=? AND period=? ORDER BY id DESC LIMIT 1',(series,period)).fetchone()
-    if prev and tuple(prev)[:3]==(value,amount,published): return prev['id']
-    return db.execute('INSERT INTO obs(series,period,value,amount,published,seen,url) VALUES(?,?,?,?,?,?,?)',(series,period,value,amount,published,now(),url)).lastrowid
+    prev=db.execute('SELECT value,amount,published,source,id FROM obs WHERE series=? AND period=? ORDER BY id DESC LIMIT 1',(series,period)).fetchone()
+    if prev and tuple(prev)[:4]==(value,amount,published,source): return prev['id']
+    return db.execute('INSERT INTO obs(series,period,value,amount,published,seen,url,source) VALUES(?,?,?,?,?,?,?,?)',(series,period,value,amount,published,now(),url,source)).lastrowid
 
 def put_quote(db, series, value, previous_close, stamp, session_date, source, url, amount=None):
     db.execute("""INSERT INTO quotes(series,value,previous_close,stamp,session_date,source,url,seen,amount) VALUES(?,?,?,?,?,?,?,?,?)

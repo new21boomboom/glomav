@@ -20,9 +20,9 @@ class NewsTests(unittest.TestCase):
         self.when=dt.datetime(2026,11,28,8,tzinfo=store.UTC)
     def tearDown(self):
         self.env.stop();self.folder.cleanup()
-    def event(self,title,stamp,kind='media',source='Reuters',topic='美国与全球市场',seen=None):
+    def event(self,title,stamp,kind='media',source='Reuters',topic='美国与全球市场',seen=None,url='https://example.com/news'):
         with store.session() as db:
-            return db.execute('INSERT INTO events(fingerprint,title,title_zh,stamp,source,url,kind,topic,seen) VALUES(?,?,?,?,?,?,?,?,?)',(store.digest([title,stamp,source,kind]),title,title,stamp,source,'https://example.com/news',kind,topic,seen or stamp)).lastrowid
+            return db.execute('INSERT INTO events(fingerprint,title,title_zh,stamp,source,url,kind,topic,seen) VALUES(?,?,?,?,?,?,?,?,?)',(store.digest([title,stamp,source,kind]),title,title,stamp,source,url,kind,topic,seen or stamp)).lastrowid
     def snap(self,events):
         cutoff=self.when-dt.timedelta(hours=24)
         ids=[e['id'] for e in events]
@@ -47,6 +47,50 @@ class NewsTests(unittest.TestCase):
         with store.session() as db:rows=news.today_events(db,self.when)
         self.assertIn(global_id,[e['id'] for e in rows]);self.assertIn(official_id,[e['id'] for e in rows])
         self.assertLessEqual(sum(e['source']=='新浪' for e in rows),4)
+    def test_news_groups_releases_and_keeps_other_periods_and_opposite_reporting(self):
+        stamp='2026-11-28T07:00:00+00:00'
+        official=self.event('Consumer Price Index - October 2026',stamp,'official','Bureau of Labor Statistics',
+                            '美国数据',url='https://www.bls.gov/news.release/cpi.htm')
+        duplicate=self.event('U.S. inflation report: October CPI rises to 3.1%, beating forecasts vs. 3.0% - Reuters',stamp,
+                             url='https://example.com/october-cpi')
+        preview=self.event('October U.S. CPI preview: what to expect',stamp,url='https://example.com/preview')
+        other_period=self.event('U.S. September CPI rose to 3.0%',stamp,source='AP')
+        other_region=self.event('Canada October CPI rises to 3.1%',stamp,source='AP')
+        up=self.event('Oil prices rise after U.S. supply report',stamp,source='AP')
+        down=self.event('Oil prices fall after U.S. supply report',stamp,source='Bloomberg')
+        with store.session() as db:
+            for lang in ('zh','en'):
+                rows=news.window_events(db,self.when,lang=lang)
+                self.assertEqual(rows[0]['id'],official)
+                self.assertEqual(rows[0]['related_sources'],[
+                    {'id':duplicate,'source':'Reuters','url':'https://example.com/october-cpi'}])
+                self.assertEqual({item['id'] for item in rows},{official,preview,other_period,other_region,up,down})
+                snap=engine.snapshot(db,lang=lang,when=self.when)
+                self.assertEqual(snap['news_window_event_ids'],[item['id'] for item in rows])
+                self.assertNotIn(duplicate,{item['id'] for item in snap['events']})
+
+    def test_news_preserves_market_coverage_and_expands_for_distinct_material_events(self):
+        stamp='2026-11-28T07:00:00+00:00'
+        regional=self.event('Japan stock market summary', '2026-11-27T09:00:00+00:00',source='Japanese exchange')
+        for i in range(75):
+            self.event(f'Nasdaq earnings update {i}',stamp,source=f'Outlet {i}',topic='AI 与科技产业')
+        for i in range(18):
+            self.event('U.S. October CPI rises to 3.1%',stamp,source=f'Publisher {i}')
+        with store.session() as db:
+            ordinary=news.window_events(db,self.when)
+        self.assertEqual(len(ordinary),48)
+        self.assertIn(regional,{row['id'] for row in ordinary})
+        self.assertEqual(sum('October CPI' in row['title'] for row in ordinary),1)
+        for i in range(15):
+            self.event(f'Gross domestic product grew by {i}.1% after release',stamp,source=f'Outlet {i}')
+        with store.session() as db:
+            self.assertEqual(len(news.window_events(db,self.when)),64)
+            self.assertEqual(len(news.window_events(db,self.when,limit=48)),48)
+        for i in range(15,27):
+            self.event(f'Gross domestic product grew by {i}.1% after release',stamp,source=f'Outlet {i}')
+        with store.session() as db:
+            self.assertEqual(len(news.window_events(db,self.when)),80)
+
     def test_english_news_excludes_chinese_publishers_but_keeps_official_notices(self):
         for i in range(20):self.event('China media headline '+str(i),'2026-11-28T07:00:00+00:00',source='新浪',topic='中国市场')
         foreign=self.event('Global market headline','2026-11-28T06:00:00+00:00',source='Reuters')
@@ -91,6 +135,7 @@ class NewsTests(unittest.TestCase):
 
     def test_model_receives_media_and_rejects_unknown_news_evidence(self):
         self.event('美国市场消息','2026-11-28T07:00:00+00:00')
+        duplicate=self.event('美国市场消息','2026-11-28T06:50:00+00:00',source='AP',url='https://example.com/ap')
         with store.session() as db:rows=news.window_events(db,self.when)
         snap=self.snap(rows)
         old_id=self.event('窗口外背景新闻','2026-11-27T07:59:59+00:00')
@@ -103,12 +148,16 @@ class NewsTests(unittest.TestCase):
             result=engine.model_call(snap)
             sent=json.loads(post.call_args.kwargs['json']['messages'][1]['content'])
             self.assertEqual(sent['events'][0]['kind'],'media');self.assertTrue(sent['events'][0]['in_news_window'])
+            self.assertEqual(sent['events'][0]['related_outlets'],['AP'])
+            self.assertNotIn(duplicate,sent['news_window_event_ids'])
             system=post.call_args.kwargs['json']['messages'][0]['content']
             self.assertIn('不要在 news_summary 中复述窗口起止时间',system)
             self.assertIn('暂无官方原文摘录”等采集过程',system)
             self.assertEqual(result['news_summary'],'媒体报道美国市场消息，影响仍需行情验证。')
             self.assertEqual(result['news_refs'],[rows[0]['id']])
             self.assertEqual(result['us']['event_refs'],[rows[0]['id']])
+            answer['sectors'][0]['event_refs']=[duplicate]
+            with self.assertRaisesRegex(ValueError,'event references invalid'):engine.model_call(snap)
             answer['sectors'][0]['event_refs']=[old_id]
             with self.assertRaises(ValueError):engine.model_call(snap)
             answer['sectors'][0]['event_refs']=[rows[0]['id']]
@@ -181,6 +230,36 @@ class NewsTests(unittest.TestCase):
         with TestClient(app) as client:
             self.assertEqual([row['id'] for row in client.get('/api/reports?lang=en').json()['history']],[en_id])
             self.assertEqual(client.get(f'/api/reports/{en_id}?lang=zh').status_code,404)
+    def test_expanded_input_read_timeout_retries_with_normal_budget(self):
+        events = [{'id': i} for i in range(65)]
+        snap = self.snap(events)
+        snap['events'] = events + [{'id': 100}]
+        sources = [{'id': 1, 'status': 'read'}, {'id': 60, 'status': 'read'}]
+        snap['research_sources'] = sources
+        documents = [{'id': 1}, {'id': 60}]
+        sent = []
+
+        def model_call(snapshot, docs, *, _attempts):
+            _attempts['count'] += 1
+            sent.append((snapshot, docs))
+            if len(sent) == 1:
+                raise engine.requests.ReadTimeout()
+            return {'market_summary': '市场继续观察。'}
+
+        with (patch('api.engine.snapshot', return_value=snap),
+              patch('api.engine.research.collect', return_value=(sources, documents)),
+              patch('api.engine.model_call', side_effect=model_call), patch('api.engine.time.sleep')):
+            engine.analyse(force=True)
+        self.assertEqual([len(s['news_window_event_ids']) for s, _ in sent], [65, 48])
+        self.assertEqual(sent[1][1], [{'id': 1}])
+        with store.session() as db:
+            report = db.execute('SELECT snapshot,mode FROM reports').fetchone()
+        saved = json.loads(report['snapshot'])
+        self.assertEqual(report['mode'], 'ai')
+        self.assertEqual(saved['events'], events[:48] + [{'id': 100}])
+        self.assertEqual(saved['today_event_ids'], saved['news_window_event_ids'])
+        self.assertEqual(saved['research_sources'], sources[:1])
+
     def test_analysis_saves_news_and_sector_evidence_in_report(self):
         first=self.event('市场消息','2026-11-28T06:00:00+00:00')
         with store.session() as db:rows=news.window_events(db,self.when)

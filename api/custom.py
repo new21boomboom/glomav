@@ -6,7 +6,7 @@ import urllib3
 from . import runtime, store
 from .catalog import MARKET_GROUP_ORDER, Series
 
-SECTOR_IDS=('us','chips','cn','hk','eu','jp','tw','kr','rates','cny','gold','silver','oil','crypto')
+SECTOR_IDS=('us','chips','cn','hk','eu','jp','tw','kr','rates','cn_rates','cny','gold','silver','oil','crypto')
 
 def endpoint(url):
     p=urlsplit(url)
@@ -53,6 +53,8 @@ def validate(data, key=None):
     if result['auth_type'] in ('header','query') and (not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,63}',result['auth_name']) or result['auth_name'].lower() in ('host','cookie','content-length','connection','transfer-encoding','proxy-authorization')):raise ValueError('认证参数名无效')
     result['sectors']=list(dict.fromkeys(data.get('sectors',[])))
     if any(item not in SECTOR_IDS for item in result['sectors']):raise ValueError('研判领域无效')
+    if result['enabled'] and not result['sectors']:
+        raise ValueError('请选择至少一个 AI 研判领域')
     result['fresh_days']=int(data.get('fresh_days',6))
     if not 1<=result['fresh_days']<=365:raise ValueError('有效数据期为 1 至 365 天')
     return result
@@ -115,7 +117,11 @@ def parse(config,document):
 
 def fetch(config):
     token=runtime.unseal(config['auth_secret']) if config.get('auth_secret') else ''
-    return parse(config,download(config,token)),[]
+    rows=parse(config,download(config,token))
+    if config['auth_type']!='none':
+        host=urlsplit(config['url']).netloc
+        rows=[(*row[:3],f'https://{host}/',*row[4:]) for row in rows]
+    return rows,[]
 
 def definitions(config):
     return {item['key']:Series(item['name'],item['group'],item['unit'],item['freq'],item['name'],max_age_days=item.get('fresh_days',6)) for item in config.get('custom_sources',[])}

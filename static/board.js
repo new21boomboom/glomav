@@ -1,5 +1,5 @@
 import {heatmaps, initHeatmaps} from './heatmaps.js?v=6';
-import {lang, isEnglish, setLanguage, localizeHtml, localizeLabel, marketGroupLabel} from './i18n.js?v=seo-ai-open-source-1';
+import {lang, isEnglish, setLanguage, localizeHtml, localizeLabel, marketGroupLabel} from './i18n.js?v=news-event-groups-1';
 
 const el = (id) => document.getElementById(id);
 const main = el('main');
@@ -158,7 +158,8 @@ function eventRows(items, groupByDate=false){
         previousDate=label;
       }
     }
-    return `${dateHeading}<article class="event-row"><div>${chip(e.kind==='media'?'媒体线索':e.kind==='calendar'?'预定发布':'官方公告',e.kind==='official'?'up':'muted')}<small>${formatTime(e.stamp)}</small></div><div><strong>${link(e.url,eventTitle(e),false)}</strong><small>${esc(e.source)} · ${esc(e.topic)}</small></div></article>`;
+    const related=(e.related_sources||[]).map(source=>link(source.url,source.source,false)).join(' · ');
+    return `${dateHeading}<article class="event-row"><div>${chip(e.kind==='media'?'媒体线索':e.kind==='calendar'?'预定发布':'官方公告',e.kind==='official'?'up':'muted')}<small>${formatTime(e.stamp)}</small></div><div><strong>${link(e.url,eventTitle(e),false)}</strong><small>${esc(e.source)} · ${esc(e.topic)}</small>${related?`<small>其他报道 · ${related}</small>`:''}</div></article>`;
   }).join('') || '<p class="empty">当前没有已采集的项目。</p>';
 }
 function calendarRow(e){

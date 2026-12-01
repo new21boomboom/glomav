@@ -128,7 +128,8 @@ def overview_points(rows):
 def market_card(key, series, rows, quotes, when):
     last = rows[-1] if rows else None
     quote = usable_quote(quotes.get(key), last, when)
-    return {'key': key, **asdict(series), 'quote': quote,
+    provider=(last or {}).get('source') or series.source
+    return {'key': key, **asdict(series), 'source':quote['source'] if quote else provider, 'quote': quote,
             'price': price_observation(series, rows, quote) if not quote else None,
             'fresh': fresh(series, last, when) if last else False, 'clock': clock(series.market, when)}
 
@@ -214,7 +215,7 @@ def market(lang: str = Query(default='zh', pattern='^(zh|en)$'), compact: bool =
 
 
 def event_display(item, *, calendar=False):
-    fields = ('kind','stamp','url','source','topic','title','title_zh','title_en')
+    fields = ('kind','stamp','url','source','topic','title','title_zh','title_en','related_sources')
     if calendar:
         fields += ('previous','forecast','forecast_seen','actual','unit','source_urls','sources')
     return {key:item[key] for key in fields if key in item}

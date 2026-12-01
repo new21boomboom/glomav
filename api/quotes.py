@@ -44,7 +44,7 @@ def market_quotes(db, history=None):
         previous = next((row['value'] for row in reversed(daily) if row['period'] == previous_session), None)
         quotes[key] = {'series': key, 'value': bar['value'], 'previous_close': previous,
                        'stamp': bar['period'], 'session_date': session.isoformat(),
-                       'source': 'Kraken', 'url': bar['url'], 'seen': bar['seen'], 'amount': bar.get('amount')}
+                       'source': bar.get('source') or 'Kraken', 'url': bar['url'], 'seen': bar['seen'], 'amount': bar.get('amount')}
     return quotes
 
 
@@ -87,5 +87,5 @@ def price_observation(series, rows, quote):
     change_pct, direction = price_change(last['value'], baseline)
     return {'kind': 'daily_observation', 'session_date': last['period'], 'value': last['value'],
             'previous_close': baseline, 'previous_session_date': previous['period'] if previous else None,
-            'change_pct': change_pct, 'direction': direction, 'source': series.source,
+            'change_pct': change_pct, 'direction': direction, 'source': last.get('source') or series.source,
             'name': series.name, 'frequency': series.freq, 'unit': series.unit}

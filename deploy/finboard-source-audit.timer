@@ -1,0 +1,10 @@
+[Unit]
+Description=Audit Finboard data sources daily
+
+[Timer]
+OnCalendar=*-*-* 04:15:00
+Persistent=true
+Unit=finboard-worker@source-audit.service
+
+[Install]
+WantedBy=timers.target

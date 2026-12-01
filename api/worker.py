@@ -103,14 +103,24 @@ REQUIRED_DATA={'bao','korea','taiwan','silver','alpaca','alpaca_live','spy_nav',
 
 def failure(task,exc):
     if getattr(exc,'response',None) is not None:detail=f'HTTP {exc.response.status_code}'
+    elif isinstance(exc,feeds.YahooQuoteError):detail=str(exc)
     else:detail=type(exc).__name__
     log.warning('%s: %s',task.key,detail)
     with store.session() as db:
         db.execute('INSERT INTO jobs(name,checked,error,failures) VALUES(?,?,?,1) ON CONFLICT(name) DO UPDATE SET checked=excluded.checked,error=excluded.error,failures=failures+1',(task.key,store.now(),detail))
 
 
-def run_task(task,backfill):
+def run_task(task,backfill,config=None):
+    config=runtime.read() if config is None else config
+    fetch=lambda: feeds.china_macro(True) if task.key=='nbs' and backfill else task.fetch()
+    availability = {}
     try:
+        backups={target:entry for target,entry in config.get('source_backups',{}).items() if entry['task']==task.key}
+        if backups:
+            from . import source_failover
+            if task.key in ('nominal','real'):
+                fetch = lambda: feeds.treasury(task.key=='real',allow_mirror=False)
+            return source_failover.collect(task,backups,fetch,config)
         if task.key.startswith('quote_'):
             quote=task.fetch()
             with store.session() as db:
@@ -118,13 +128,35 @@ def run_task(task,backfill):
                 db.execute('INSERT OR REPLACE INTO jobs(name,checked,success,error,failures) VALUES(?,?,?,NULL,0)',
                            (task.key,store.now(),store.now()))
             return
-        rows,events=feeds.china_macro(True) if task.key=='nbs' and backfill else task.fetch()
+        rows,events=feeds.bls(availability) if task.key=='bls' and task.fetch is feeds.bls else fetch()
         if (task.key in REQUIRED_DATA or task.key.startswith(('custom_','index_')) or task.key=='gold_futures') and not rows:raise ValueError('empty market data')
         with store.session() as db:
             db.execute('BEGIN IMMEDIATE')
             from .catalog import registry
             definitions=registry(db)
-            for row in rows:store.put(db,*row,allowed=definitions)
+            provider = None
+            if task.key in ('nominal','real') and rows[0][3].startswith('https://fred.stlouisfed.org/series/'):
+                provider = 'FRED · Federal Reserve H.15'
+                overlaps = {}
+                for series in {row[0] for row in rows} - {'us10_2'}:
+                    overlaps[series] = {row['period']:row['value'] for row in db.execute(
+                        "SELECT period,value FROM obs WHERE series=? AND (url LIKE ? OR url LIKE ?) ORDER BY id",
+                        (series, feeds.TREAS + '%', feeds.TREAS_ARCHIVE + '%'))}
+                tolerance = .01  # Both publications express yields as percent to two decimal places.
+                for series, direct in overlaps.items():
+                    compared = [(row[2], direct[row[1]]) for row in rows if row[0]==series and row[1] in direct][-5:]
+                    if len(compared)<3 or any(abs(new-old)>tolerance+1e-9 for new,old in compared):
+                        raise ValueError('FRED H.15 Treasury overlap could not be verified')
+                rows = [row for row in rows if row[1] not in overlaps.get(row[0], overlaps.get('us10', {}))]
+                log.info('%s: verified FRED H.15 mirror (%s non-overlapping observations)', task.key, len(rows))
+            elif task.key in ('nominal','real') and rows[0][3].startswith(feeds.TREAS_ARCHIVE):
+                provider = 'U.S. Treasury'
+            for row in rows:
+                store.put(db,*row,allowed=definitions,source=provider)
+            if task.key=='bls' and task.fetch is feeds.bls:
+                db.execute('DELETE FROM cpi_unavailable')
+                db.executemany('INSERT INTO cpi_unavailable(series,period,baseline) VALUES(?,?,?)',
+                               ((series,*periods) for series,periods in availability.items()))
             news_cutoff=dt.datetime.now(store.UTC)-dt.timedelta(days=7)
             from .news import event_time
             for item in events:
@@ -143,7 +175,8 @@ def run_task(task,backfill):
                     forecast=COALESCE(excluded.forecast,events.forecast),forecast_seen=COALESCE(events.forecast_seen,excluded.forecast_seen),
                     actual=COALESCE(excluded.actual,events.actual),unit=COALESCE(excluded.unit,events.unit)
                     WHERE excluded.kind='calendar' ''',(identity,title,stamp,source,clean,kind,topic,store.now(),period_label,previous,forecast,actual,unit,forecast_seen))
-            db.execute('INSERT OR REPLACE INTO jobs(name,checked,success,error,failures) VALUES(?,?,?,NULL,0)',(task.key,store.now(),store.now()))
+            db.execute('INSERT OR REPLACE INTO jobs(name,checked,success,error,failures,provider) VALUES(?,?,?,NULL,0,?)',
+                       (task.key,store.now(),store.now(),provider))
         log.info('%s: %s observations, %s events',task.key,len(rows),len(events))
     except (Exception,) as exc:failure(task,exc)
 
@@ -151,15 +184,17 @@ def run_task(task,backfill):
 def collect(force=False,only=None,backfill=False):
     with store.session() as db:previous={r['name']:dict(r) for r in db.execute('SELECT * FROM jobs')}
     now=dt.datetime.now(store.UTC); selected=[]
-    for task in tasks():
+    config=runtime.read()
+    enrolled={entry['task'] for entry in config.get('source_backups',{}).values()}
+    for task in tasks(config):
         if not task.enabled or (only and task.key not in only):continue
         if not force and task.key=='alpaca_live' and clock('XNYS')['state']!='交易中' and now.minute%60!=0:continue
         r=previous.get(task.key); wait=task.every
-        if r and r['error']:wait=max(wait,min(180,5*2**min(r['failures'],5)))
+        if r and r['error'] and task.key not in enrolled:wait=max(wait,min(180,5*2**min(r['failures'],5)))
         if not force and r and now-dt.datetime.fromisoformat(r['checked'])<dt.timedelta(minutes=max(1,wait-1)):continue
         selected.append(task)
     with concurrent.futures.ThreadPoolExecutor(max_workers=10) as pool:
-        list(pool.map(lambda task:run_task(task,backfill),selected))
+        list(pool.map(lambda task:run_task(task,backfill,config),selected))
 
 
 def translate_events(force=False):
@@ -221,7 +256,7 @@ def translate_content():
 
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('mode',choices=('collect','analyse','prune'));p.add_argument('--force',action='store_true');p.add_argument('--only',nargs='+');p.add_argument('--backfill',action='store_true');a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('mode',choices=('collect','analyse','prune','source-audit'));p.add_argument('--force',action='store_true');p.add_argument('--only',nargs='+');p.add_argument('--backfill',action='store_true');a=p.parse_args()
     logging.basicConfig(level=logging.INFO,format='%(levelname)s %(message)s');store.init()
     if a.mode=='collect':
         collect(a.force,a.only,a.backfill)
@@ -231,6 +266,9 @@ def main():
     elif a.mode=='analyse':
         from .analysis_run import scheduled
         scheduled(a.force)
+    elif a.mode=='source-audit':
+        from .source_audit import scheduled
+        scheduled(force=a.force)
     else:
         from .retention import prune_old_news
         prune_old_news()

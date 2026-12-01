@@ -293,6 +293,8 @@ class RuleTests(unittest.TestCase):
         values = {
             'CUSR0000SA0': [('2025', 'M10', '200'), ('2026', 'M09', '200'), ('2026', 'M10', '210')],
             'CUSR0000SA0L1E': [('2025', 'M10', '300'), ('2026', 'M09', '305'), ('2026', 'M10', '306')],
+            'CUUR0000SA0': [('2025', 'M10', '200'), ('2026', 'M10', '210')],
+            'CUUR0000SA0L1E': [('2025', 'M10', '300'), ('2026', 'M10', '306')],
             'CES0000000001': [('2026', 'M09', '1000'), ('2026', 'M10', '1002')],
             'LNS14000000': [('2026', 'M10', '4.1')],
             'CES0500000003': [('2026', 'M09', '37.5'), ('2026', 'M10', '37.65')],
@@ -337,12 +339,8 @@ class RuleTests(unittest.TestCase):
         from unittest.mock import Mock, patch
         from api import feeds
         from api.catalog import SERIES
-        today=dt.date.today()
-        prior=today-dt.timedelta(days=1)
-        response=Mock(url=feeds.TREAS,content=f'''<feed>
-          <properties><NEW_DATE>{prior}</NEW_DATE><BC_2YEAR>4.75</BC_2YEAR></properties>
-          <properties><NEW_DATE>{today}</NEW_DATE><BC_2YEAR>4.70</BC_2YEAR><BC_10YEAR>4.45</BC_10YEAR></properties>
-        </feed>'''.encode())
+        today=dt.datetime.now(feeds.NY).date()
+        response=Mock(text=f'Date,2 Yr,10 Yr\n{today:%m/%d/%Y},4.70,4.45\n')
         with patch.object(feeds,'get',return_value=response):
             rows,_=feeds.treasury(False)
         self.assertEqual({r[:3] for r in rows if r[0]=='us10_2'},{('us10_2',str(today),-25)})

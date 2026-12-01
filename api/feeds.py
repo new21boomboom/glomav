@@ -23,6 +23,16 @@ BOJ_NEWS='https://www.boj.or.jp/en/rss/whatsnew.xml'
 ECB='https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist-90d.xml'
 ECB_CALENDAR='https://www.ecb.europa.eu/press/calendars/mgcgc/html/index.en.html'
 TREAS='https://home.treasury.gov/resource-center/data-chart-center/interest-rates/pages/xml'
+TREAS_ARCHIVE=TREAS.removesuffix('pages/xml') + 'daily-treasury-rate-archives/'
+
+
+def treasury_csv_url(real, year):
+    curve = 'par-real-yield-curve' if real else 'par-yield-curve'
+    return f'{TREAS_ARCHIVE}{curve}-rates-{year}.csv'
+
+FRED_CSV='https://fred.stlouisfed.org/graph/fredgraph.csv'
+TREASURY_SERIES={False:{'BC_2YEAR':('us2','DGS2'),'BC_10YEAR':('us10','DGS10')},
+                 True:{'TC_10YEAR':('real10','DFII10')}}
 KRAKEN='https://api.kraken.com/0/public/OHLC'
 FED_MPT='https://www.atlantafed.org/research-and-data/data/market-probability-tracker'
 XOOMAR_CALENDAR='https://xoomar.com/api/markets/calendar'
@@ -119,16 +129,42 @@ def taiwan_quote():
             'https://mis.twse.com.tw/stock/index.jsp')
 
 
+class YahooQuoteError(ValueError):
+    pass
+
+
+def yahoo_quote_row(key, meta):
+    symbol, instrument_type = YAHOO_QUOTE_CODES[key]
+    if meta.get('symbol') != symbol or meta.get('instrumentType') != instrument_type:
+        raise YahooQuoteError('Yahoo quote instrument mismatch')
+    expected_currency = {'eurusd':'USD','usdcny':'CNY','usdjpy':'JPY'}.get(key)
+    if expected_currency and meta.get('currency') not in (None, expected_currency):
+        raise YahooQuoteError('Yahoo quote currency mismatch')
+    try:
+        stamp = dt.datetime.fromtimestamp(meta['regularMarketTime'], UTC)
+        session = stamp.astimezone(ZoneInfo(meta['exchangeTimezoneName'])).date().isoformat()
+        price = positive_price(meta['regularMarketPrice'])
+        quoted_at = quote_stamp(stamp)
+    except (TypeError, ValueError, KeyError, OverflowError, OSError) as exc:
+        raise YahooQuoteError('Yahoo quote invalid price or timestamp') from exc
+    previous = quote_baseline(meta.get('previousClose')) or quote_baseline(meta.get('chartPreviousClose'))
+    return (key, price, previous, quoted_at, session, 'Yahoo Finance',
+            'https://finance.yahoo.com/quote/'+quote(symbol,safe='')+'/')
+
+
 def yahoo_quote(key):
-    symbol, instrument_type=YAHOO_QUOTE_CODES[key]
-    meta=yahoo_chart(symbol,'1d','1m')['meta']
-    if meta.get('symbol')!=symbol or meta.get('instrumentType')!=instrument_type:
-        raise ValueError('Unexpected Yahoo quote instrument')
-    stamp=dt.datetime.fromtimestamp(meta['regularMarketTime'],UTC)
-    session_date=stamp.astimezone(ZoneInfo(meta['exchangeTimezoneName'])).date().isoformat()
-    previous=meta.get('previousClose') or meta.get('chartPreviousClose')
-    return (key,positive_price(meta['regularMarketPrice']),quote_baseline(previous),
-            quote_stamp(stamp),session_date,'Yahoo Finance','https://finance.yahoo.com/quote/'+quote(symbol,safe='')+'/')
+    symbol, _ = YAHOO_QUOTE_CODES[key]
+    try:
+        return yahoo_quote_row(key, yahoo_chart(symbol,'1d','1m')['meta'])
+    except (requests.RequestException, ValueError, TypeError, KeyError, IndexError):
+        if key not in ('usdjpy', 'nqintel', 'vix'):
+            raise
+    url = 'https://query2.finance.yahoo.com/v8/finance/chart/'+quote(symbol,safe='')
+    response = get(url, params={'range':'1d','interval':'1m'}, headers={'User-Agent':'Mozilla/5.0'})
+    try:
+        return yahoo_quote_row(key, response.json()['chart']['result'][0]['meta'])
+    except (TypeError, KeyError, IndexError) as exc:
+        raise YahooQuoteError('Yahoo quote response incomplete') from exc
 
 
 SINA_MARKET_HEADERS = {'Referer': 'https://finance.sina.com.cn/', 'User-Agent': 'Mozilla/5.0'}
@@ -336,20 +372,86 @@ def kraken(key,interval):
         rows.append(obs(key if interval==1440 else key+'_5m',period,b[4],r.url))
     return rows,[]
 
-def treasury(real):
-    rows=[];today=dt.date.today()
-    for yr in sorted({today.year,(today-dt.timedelta(days=140)).year}):
-        r=get(TREAS,params={'data':'daily_treasury_real_yield_curve' if real else 'daily_treasury_yield_curve','field_tdr_date_value':yr})
-        for entry in ET.fromstring(r.content).iter():
-            if tag(entry)!='properties':continue
-            d={tag(c):c.text for c in entry}; date=(d.get('NEW_DATE') or '')[:10]
-            if date<(today-dt.timedelta(days=150)).isoformat():continue
-            for field,key in ([('TC_10YEAR','real10')] if real else [('BC_2YEAR','us2'),('BC_10YEAR','us10')]):
-                if d.get(field):rows.append(obs(key,date,d[field],r.url))
-            if not real and d.get('BC_10YEAR') and d.get('BC_2YEAR'):
-                spread=round((float(d['BC_10YEAR'])-float(d['BC_2YEAR']))*100,2)
-                rows.append(obs('us10_2',date,spread,r.url))
-    return rows,[]
+def treasury_xml(content, fields, start, end, url):
+    rows = []
+    for entry in ET.fromstring(content).iter():
+        if tag(entry) != 'properties':
+            continue
+        record = {tag(child):child.text for child in entry}
+        date = (record.get('NEW_DATE') or '')[:10]
+        if not date or not start <= dt.date.fromisoformat(date) <= end:
+            continue
+        for field, (key, _) in fields.items():
+            if record.get(field):
+                rows.append(obs(key, date, record[field], url))
+    return rows
+
+
+def treasury_complete(rows, fields, start, end):
+    expected = {key for key, _ in fields.values()}
+    batches = {}
+    for row in rows:
+        if start <= dt.date.fromisoformat(row[1]) <= end:
+            batch = batches.setdefault(row[1], {})
+            if math.isfinite(row[2]):
+                batch[row[0]] = row
+    complete = [(period,batch) for period,batch in sorted(batches.items()) if expected <= batch.keys()]
+    if not complete or complete[-1][0] != max(batches) or (end-dt.date.fromisoformat(complete[-1][0])).days > 7:
+        raise ValueError('Treasury yield data missing or too old')
+    result = []
+    for _, batch in complete:
+        result.extend(batch.values())
+        if 'us10' in batch:
+            long, short = batch['us10'], batch['us2']
+            result.append(obs('us10_2', long[1], round((long[2] - short[2]) * 100, 2), long[3]))
+    return result
+
+
+def treasury_csv(content, real, start, end, url):
+    columns = {'10 YR':'real10'} if real else {'2 YR':'us2','10 YR':'us10'}
+    reader = csv.DictReader(io.StringIO(content.lstrip('﻿')))
+    headers = {name.strip().upper():name for name in (reader.fieldnames or [])}
+    if not {'DATE', *columns} <= headers.keys():
+        raise ValueError('Treasury CSV missing required rate columns')
+    rows = []
+    for record in reader:
+        date = dt.datetime.strptime((record[headers['DATE']] or '').strip(), '%m/%d/%Y').date()
+        if not start <= date <= end:
+            continue
+        for header, key in columns.items():
+            value = (record[headers[header]] or '').strip()
+            # Match Treasury TextView's two decimals. Track missing rows for validation only.
+            rate = math.nan if value in ('', 'N/A', '-') else round(float(value),2)
+            rows.append(obs(key, date, rate, url))
+    return rows
+
+
+def treasury(real, allow_mirror=True):
+    today = dt.datetime.now(NY).date()
+    start = today - dt.timedelta(days=150)
+    fields = TREASURY_SERIES[real]
+    kind = 'real' if real else 'nominal'
+    try:
+        rows = []
+        for year in range(start.year, today.year + 1):
+            url = treasury_csv_url(real,year)
+            rows.extend(treasury_csv(get(url).text, real, start, today, url))
+        return treasury_complete(rows, fields, start, today), []
+    except (requests.RequestException, ValueError, TypeError) as exc:
+        if not allow_mirror:
+            raise
+        import logging
+        response = getattr(exc, 'response', None)
+        logging.getLogger(__name__).warning('Treasury %s CSV unavailable (%s); checking FRED H.15',
+            kind, f'HTTP {response.status_code}' if response is not None else type(exc).__name__)
+    rows = []
+    for key, code in fields.values():
+        response = get(FRED_CSV, params={'id':code, 'cosd':start.isoformat()})
+        for record in csv.DictReader(io.StringIO(response.text)):
+            if record.get(code) not in (None, '', '.', 'NA'):
+                rows.append(obs(key, record.get('observation_date') or record['DATE'], record[code],
+                                f'https://fred.stlouisfed.org/series/{code}'))
+    return treasury_complete(rows, fields, start, today), []
 
 def ecb_bond_yield():
     url='https://data-api.ecb.europa.eu/service/data/YC/B.U2.EUR.4F.G_N_A.SV_C_YM.SR_10Y'
@@ -427,31 +529,50 @@ def alpaca(frame):
         params['page_token']=token
     return rows,[]
 
-def bls():
+CPI_CHANGE_BASES = {
+    'uscpi_mom': ('uscpi',1), 'uscore_mom': ('uscore',1),
+    'uscpi_yoy': ('uscpi',12), 'uscore_yoy': ('uscore',12),
+}
+
+
+def cpi_base_period(period, months):
+    year, month = map(int, period.split('-'))
+    year, month = divmod(year * 12 + month - 1 - months, 12)
+    return f'{year:04d}-{month+1:02d}'
+
+
+def bls(availability=None):
     keys={'CUSR0000SA0':'uscpi','CUSR0000SA0L1E':'uscore','CES0000000001':'jobs','LNS14000000':'unemp','CES0500000003':'wages'}
-    response=requests.post(BLS,json={'seriesid':list(keys)},timeout=(5,22));response.raise_for_status();payload=response.json()
+    unadjusted={'CUUR0000SA0':'uscpi_nsa','CUUR0000SA0L1E':'uscore_nsa'}
+    code_map={**keys,**unadjusted}
+    response=requests.post(BLS,json={'seriesid':list(code_map)},timeout=(5,22));response.raise_for_status();payload=response.json()
     if payload.get('status')!='REQUEST_SUCCEEDED':raise ValueError('BLS quota or service unavailable')
-    rows=[]
+    rows=[]; unavailable=set()
     for series in payload['Results']['series']:
-        code=series['seriesID'];key=keys.get(code)
+        code=series['seriesID'];key=code_map.get(code)
         if not key:continue
         for d in series['data']:
-            if re.fullmatch('M(0[1-9]|1[0-2])',d['period']) and d['value'] not in ('-', '—', ''):
-                rows.append(obs(key,d['year']+'-'+d['period'][1:],d['value'],BLS+code))
-    values={key:{r[1]:r[2] for r in rows if r[0]==key} for key in keys.values()}
-    if any(not series for series in values.values()):raise ValueError('BLS incomplete response')
-    rows=[r for r in rows if r[0]!='wages']
-    for source,target in [('uscpi','uscpi_mom'),('uscore','uscore_mom'),('wages','wages_mom')]:
+            if not re.fullmatch('M(0[1-9]|1[0-2])',d['period']):
+                continue
+            period = d['year']+'-'+d['period'][1:]
+            if d['value'] not in ('-', '—', ''):
+                rows.append(obs(key,period,d['value'],BLS+code))
+            elif key in ('uscpi','uscore','uscpi_nsa','uscore_nsa') and any(note.get('code') == 'X' for note in (d.get('footnotes') or []) if isinstance(note,dict)):
+                unavailable.add((key,period))
+    values={key:{r[1]:r[2] for r in rows if r[0]==key} for key in code_map.values()}
+    if any(not values[key] for key in keys.values()):raise ValueError('BLS incomplete response')
+    rows=[r for r in rows if r[0] in keys.values() and r[0]!='wages']
+    for target,(parent,months) in {**CPI_CHANGE_BASES,'wages_mom':('wages',1)}.items():
+        # Match the BLS press release: seasonally adjusted monthly, unadjusted annual.
+        source = f'{parent}_nsa' if months==12 else parent
+        latest = max(values[parent])
         for period,value in values[source].items():
-            previous=(dt.date.fromisoformat(period+'-01')-dt.timedelta(days=1)).strftime('%Y-%m')
-            if previous in values[source] and values[source][previous]>0:
-                rows.append(obs(target,period,round(100*(value/values[source][previous]-1),4),BLS+next(c for c,k in keys.items() if k==source)))
-    for source,target in [('uscpi','uscpi_yoy'),('uscore','uscore_yoy')]:
-        for period,value in values[source].items():
-            year,month=map(int,period.split('-'))
-            previous=f'{year-1:04d}-{month:02d}'
-            if previous in values[source]:
-                rows.append(obs(target,period,100*(value/values[source][previous]-1),BLS+next(c for c,k in keys.items() if k==source)))
+            previous = cpi_base_period(period, months)
+            baseline = values[source].get(previous)
+            if baseline and baseline>0:
+                rows.append(obs(target,period,round(100*(value/baseline-1),4),BLS+next(c for c,k in code_map.items() if k==source)))
+            elif availability is not None and target in CPI_CHANGE_BASES and period == latest and (source,previous) in unavailable:
+                availability[target] = (period,previous)
     for period,value in values['jobs'].items():
         year,month=map(int,period.split('-'))
         previous=f'{year-1:04d}-{12:02d}' if month==1 else f'{year:04d}-{month-1:02d}'

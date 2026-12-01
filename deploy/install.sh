@@ -112,9 +112,9 @@ fi
 nginx -t
 for unit in deploy/*.service deploy/*.timer; do install -m 0644 "$unit" /etc/systemd/system/; done
 systemctl daemon-reload
-systemctl enable finboard.service finboard-collect.timer finboard-analyse.timer finboard-prune.timer
+systemctl enable finboard.service finboard-collect.timer finboard-analyse.timer finboard-prune.timer finboard-source-audit.timer
 systemctl restart finboard.service
-systemctl start finboard-collect.timer finboard-analyse.timer finboard-prune.timer
+systemctl start finboard-collect.timer finboard-analyse.timer finboard-prune.timer finboard-source-audit.timer
 systemctl start nginx
 systemctl reload nginx
 curl --retry 5 --retry-delay 1 --retry-connrefused --max-time 5 -fsS http://127.0.0.1:18789/api/health
