@@ -39,6 +39,8 @@ def init():
         CREATE TABLE IF NOT EXISTS jobs(name TEXT PRIMARY KEY, checked TEXT, success TEXT, error TEXT, failures INTEGER DEFAULT 0);
         CREATE TABLE IF NOT EXISTS config(key TEXT PRIMARY KEY,value TEXT);
         CREATE TABLE IF NOT EXISTS cpi_unavailable(series TEXT PRIMARY KEY, period TEXT NOT NULL, baseline TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS polymarket_cache(feed TEXT PRIMARY KEY, stamp TEXT NOT NULL, items TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS polymarket_titles(title TEXT PRIMARY KEY, title_zh TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS source_audits(id INTEGER PRIMARY KEY, started TEXT NOT NULL, finished TEXT, status TEXT NOT NULL, result TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS source_failovers(target TEXT PRIMARY KEY,state TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS source_switches(id INTEGER PRIMARY KEY,target TEXT NOT NULL,stamp TEXT NOT NULL,action TEXT NOT NULL,reason TEXT,provider TEXT,period TEXT);

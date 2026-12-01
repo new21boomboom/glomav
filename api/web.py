@@ -10,7 +10,7 @@ from fastapi import FastAPI, HTTPException, Request, Query
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import store, runtime, news, forecast
+from . import store, runtime, news, forecast, polymarket
 from .admin import router as admin_router, init as admin_init
 from .catalog import SERIES, registry, default_market_cards, MARKET_HIDDEN_KEYS
 from .engine import RULE_VERSION, merge_calendar_events, model_enabled, recent_events, snapshot, market_changes
@@ -75,6 +75,8 @@ def translated_snapshot(db, snap, lang='zh'):
             if (row and row[field] and row['title']==event.get('title') and row['stamp']==event.get('stamp')
                     and row['source']==event.get('source') and row['url']==event.get('url')):
                 event[field]=row[field]
+    if lang=='zh' and snap.get('prediction_markets'):
+        snap['prediction_markets']=polymarket.localized_markets(db,snap['prediction_markets'])
     return snap
 
 
@@ -245,12 +247,17 @@ def events(lang: str = Query(default='zh', pattern='^(zh|en)$'), tz: str | None 
         items=[item for item in items if item['kind']!='calendar']+calendar
         daily_summary=news.summary_view(db,lang=lang,timezone=local_zone)
         translated_snapshot(db,daily_summary,lang)
+        config=runtime.read(db)
+        signals=polymarket.current_markets(db,dt.datetime.now(store.UTC),config)
+        if lang=='zh':signals=polymarket.localized_markets(db,signals)
     end = dt.datetime.now(local_zone).date() + dt.timedelta(days=7)
     if compact:
         daily_summary['events']=[event_display(item) for item in daily_summary['events']]
         return {**result,'items':[event_display(item,calendar=True) for item in calendar],
-                'calendar_max':end.isoformat(),'daily_summary':daily_summary}
-    return {'items': items, 'calendar_max': end.isoformat(),'daily_summary':daily_summary}
+                'calendar_max':end.isoformat(),'daily_summary':daily_summary,
+                'prediction_markets':signals}
+    return {'items': items, 'calendar_max': end.isoformat(),'daily_summary':daily_summary,
+            'prediction_markets':signals}
 
 
 def report_summary(row):
@@ -314,6 +321,7 @@ def report(report_id: int, lang: str = Query(default='zh', pattern='^(zh|en)$'),
                                   if key in narrative}
             payload['snapshot']={'version':snap['version'],'sectors':snap['sectors'],
                                  'research_sources':snap.get('research_sources',[]),
+                                 'prediction_markets':snap.get('prediction_markets',[]),
                                  'events':[{**event_display(item),'id':item.get('id')} for item in snap['events']]}
             return payload
         return {**payload,

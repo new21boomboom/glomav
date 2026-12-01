@@ -152,9 +152,9 @@ def merge_calendar_events(items):
 def event_records(db, when):
     start = when - dt.timedelta(days=7)
     calendar_end = when + dt.timedelta(days=7)
-    rows = db.execute('SELECT * FROM events WHERE stamp>=? AND stamp<?',
+    rows = db.execute('SELECT * FROM events WHERE stamp>=? AND stamp<? AND source IS NOT ?',
                       ((start-dt.timedelta(days=1)).date().isoformat(),
-                       (calendar_end+dt.timedelta(days=2)).date().isoformat()))
+                       (calendar_end+dt.timedelta(days=2)).date().isoformat(), news.RETIRED_ORACLE))
     records = []
     for row in rows:
         item = dict(row)

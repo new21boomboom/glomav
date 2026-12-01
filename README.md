@@ -22,9 +22,9 @@ The screenshots are snapshots of the English interface on the public demo. Quote
 </details>
 
 <details>
-<summary>Key Events</summary>
+<summary>Market News</summary>
 
-![Key Events with the AI news summary, event filters and seven-day economic calendar](docs/screenshots/events-en.png)
+![Market News with the AI news summary, event filters and seven-day economic calendar](docs/screenshots/events-en.png)
 
 </details>
 
@@ -40,7 +40,7 @@ The screenshots are snapshots of the English interface on the public demo. Quote
 - **Overview** brings together configurable charts, cross-market comparisons, directional views and an economic calendar. Key Changes flags moves that reach at least twice the median absolute historical change for a monitored instrument.
 - **Markets & Macro** covers U.S., Chinese and global equities, bonds, precious metals, FX, energy, crypto and macro indicators. Cards display the latest available value, unit, change, source and observation time. Many quotes are checked every five minutes by default. Quote delays and release schedules depend on the provider.
 - **Market Heatmaps** embeds TradingView maps for macroeconomic indicators, stocks, crypto and FX. The visitor's browser loads them directly. The widgets require no market-data API key and are separate from GloMAV's SQLite data and AI research inputs.
-- **Key Events** separates official releases from media reports, shows a seven-day economic calendar and displays a cached AI summary of the preceding 24 hours. The rolling window excludes future calendar events. The English edition uses fewer China-focused media stories. Headlines fall back to the source text when a translation is unavailable.
+- **Market News** separates official releases from media reports, shows a seven-day economic calendar and displays a cached AI summary of the preceding 24 hours. The rolling window excludes future calendar events. The English edition uses fewer China-focused media stories. Headlines fall back to the source text when a translation is unavailable.
 - **AI Research** shows a market summary, outlook and reversal conditions. Each language has its own prompts and saved reports. Select a historical run to see its summary and supporting evidence. The page shows the ten most recent reports and links to the full history.
 
 ## Data and research methodology

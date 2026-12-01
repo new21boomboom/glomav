@@ -1,5 +1,5 @@
 import {heatmaps, initHeatmaps} from './heatmaps.js?v=6';
-import {lang, isEnglish, setLanguage, localizeHtml, localizeLabel, marketGroupLabel} from './i18n.js?v=news-event-groups-1';
+import {lang, isEnglish, setLanguage, localizeHtml, localizeLabel, marketGroupLabel} from './i18n.js?v=market-news-1';
 
 const el = (id) => document.getElementById(id);
 const main = el('main');
@@ -201,12 +201,12 @@ function overview(d){
     : isAi?'AI 研判':!d.settings.ai?'规则研判 · AI 待接入':latest?'规则研判':'AI 等待首轮';
   const reportLabel=latest?`${isEnglish()?'Report':'报告'} #${latest.id} · ${formatTime(latest.stamp)}`:'等待首轮研判。';
   const forecasts=isAi?d.last_ai?.ai_forecasts||[]:[];
-  return `${heading('市场情报','全球市场总览','免费开源的 AI 全球市场研判看板。结合行情、宏观数据和重点新闻，追踪市场方向、反转条件与风险。')}
+  return `${heading('市场情报','全球市场总览','AI 全球市场研判看板。结合行情、宏观数据和重点新闻，追踪市场方向、反转条件与风险。')}
   <div class="tickers">${d.tickers.map(ticker).join('')}</div>${crossMarket?`<section class="cross-market"><div class="section-head"><h2>跨市场对照</h2><span class="quiet">各市场独立显示观测时点</span></div><div class="cross-grid">${crossMarket}</div></section>`:''}
   <div class="over-grid"><section><div class="section-head"><div><h2>方向与反转</h2><p>${reportLabel}</p></div>${chip(status,isAi?'up':'flat')}</div>
   <div class="sector-list">${records.map(({s,prior})=>sectorCard(s,latest?.narrative[s.id],prior,{historical:Boolean(latest),forecasts,showDataDetails:false})).join('')}</div></section>
   <aside><div class="aside-panel"><h2>研判状态</h2><dl><dt>最近检查</dt><dd>${formatTime(check?.stamp)}</dd><dt>最近发布</dt><dd>${formatTime(latest?.stamp)}</dd>${d.last_ai&&latest?.mode!=='ai'?`<dt>上次 AI 研判</dt><dd>${formatTime(d.last_ai.stamp)}</dd>`:''}</dl>${check?.status==='unchanged'?'<p class="quiet">证据未变，维持上轮研判。</p>':''}<a class="source" href="#reports">查看历史研判</a></div>
-  <div class="aside-panel"><h2>重点变化</h2>${notes.map(([title,body,url])=>`<div class="note"><b>${esc(title)}</b><p>${url?link(url,body,false):esc(body)}</p></div>`).join('')||`<p class="empty">${isEnglish()?'No unusual market moves detected.':'暂未检测到明显行情异动。'} <a class="source" href="#events">${isEnglish()?'View key events':'查看重点事件'}</a></p>`}</div>
+  <div class="aside-panel"><h2>重点变化</h2>${notes.map(([title,body,url])=>`<div class="note"><b>${esc(title)}</b><p>${url?link(url,body,false):esc(body)}</p></div>`).join('')||`<p class="empty">${isEnglish()?'No unusual market moves detected.':'暂未检测到明显行情异动。'} <a class="source" href="#events">${isEnglish()?'View market news':'查看新闻热点'}</a></p>`}</div>
   ${isAi?overviewAdvice(d.last_ai):''}${calendarPanel}</aside></div>`;
 }
 function marketCard(s){
@@ -289,6 +289,19 @@ function newsSummaryPanel(d){
   const message=ready?d.summary:d?.status==='no_news'?'截至当前，过去24小时内尚无已采集的新闻消息。':'过去24小时重点新闻总结将在下一轮 AI 研判后生成。';
   return `<section class="panel news-summary" data-news-summary><div class="section-head"><div><h2>AI 过去24小时重点新闻总结</h2><p>${d?.stamp?`总结更新于 ${formatTime(d.stamp)}`:''}${ready?` · 纳入 ${d.considered_count||0} 条消息`:''}</p></div>${chip(ready?'AI':'待更新','muted')}</div>${directionalSummary(message,d?.summary_directions,{extraClass:'news-summary-text'})}${d?.pending_count&&ready?'<p class="quiet">已采集到新消息，将在下一轮研判中更新总结。</p>':''}${d?.events?.length?`<details class="news-references"><summary>引用的重点消息（${d.events.length}）</summary>${eventRows(d.events)}</details>`:''}<p class="quiet news-summary-note">依据已采集的新闻标题整理，官方公告与媒体线索分别标注。</p></section>`;
 }
+function predictionPanel(items=[],historical=false){
+  if(!items.length)return '';
+  const en=isEnglish();
+  const title=historical?(en?'Polymarket signals in this report':'研判时点 · Polymarket 信号'):(en?'Polymarket prediction markets':'Polymarket 预测市场');
+  const dateFormat=new Intl.DateTimeFormat(en?'en-US':'zh-CN',{year:'numeric',month:'short',day:'numeric'});
+  const markets=items.map(item=>{
+    const change=item.change_24h_pp;
+    const movement=change==null?'':` · <span class="${change>0?'pos':change<0?'neg':''}">${signed(change)} ${en?'pp':'个百分点'}</span>`;
+    return `<article class="event-row"><div><strong class="mono">${fmt(item.probability_pct)}%</strong><small>${en?'Yes price':'是 · 隐含概率'}</small></div><div>${link(item.url,en?item.question:(item.question_zh||item.question),false)}<small>${en?'24h volume':'24 小时成交量'} ${fmt(Math.round(item.volume_24h))}${movement} · ${en?'Updated':'更新于'} ${formatTime(item.updated_at)} · ${en?'Market end':'合约截止'} ${esc(dateFormat.format(new Date(item.end_at)))}</small></div></article>`;
+  }).join('');
+  const note=en?'Contract prices express market-implied probabilities. Changes are measured in percentage points over 24 hours.':'合约价格反映市场隐含概率。涨跌以过去 24 小时的百分点变化表示。';
+  return `<details class="${historical?'news-references':'panel polymarket-panel'}"><summary>${title}</summary><p class="quiet">${note}</p>${markets}</details>`;
+}
 function sectorNews(report){
   const rows=report.snapshot.sectors.map(s=>{const ids=new Set(report.narrative[s.id]?.event_refs||[]);const events=report.snapshot.events.filter(e=>ids.has(e.id));return events.length?eventDisclosure(`${esc(s.name)} · 相关消息（${events.length}）`,events):'';}).join('');
   return rows?`<section class="sector-news"><h3>研判引用的新闻证据</h3>${rows}</section>`:'';
@@ -304,7 +317,7 @@ function events(d){
   const calendar=d.items.filter(e=>e.kind==='calendar' && e.stamp.slice(0,10)>=today&&e.stamp.slice(0,10)<=d.calendar_max).sort((a,b)=>a.stamp.localeCompare(b.stamp));
   const released=d.items.filter(e=>e.kind==='calendar'&&e.stamp.slice(0,10)<today&&e.actual!=null).sort((a,b)=>b.stamp.localeCompare(a.stamp)).slice(0,8);
   eventSource=d.page;eventTotal=d.total;eventFilter='all';eventSearch='';
-  return `${heading('政策与经济日历','重点事件','美国、中国、欧洲及其他主要市场的政策决定、数据发布与市场事件。')}${newsSummaryPanel(d.daily_summary)}<div class="event-grid"><section class="panel"><div class="event-toolbar"><h2>已发生 <span id="event-count" class="quiet"></span></h2><input id="event-search" type="search" aria-label="搜索事件" placeholder="搜索标题或来源"></div><div class="filters event-filters" role="group" aria-label="事件类别"><button class="selected" data-event-filter="all">全部</button><button data-event-filter="official">官方</button><button data-event-filter="media">媒体</button></div><div id="event-list"></div></section><section class="panel"><h2>未来七天</h2><p class="quiet">官方初步日程可能调整；未注明具体时刻的项目按全天日期显示。</p>${calendar.map(calendarRow).join('')}${released.length?`<h2 class="released-title">最近公布</h2>${released.map(calendarRow).join('')}`:''}<small class="calendar-attribution"><a href="https://xoomar.com/markets/calendar" target="_blank" rel="noopener">Data: XOOMAR</a> · Release dates and figures: Bureau of Labor Statistics, Bureau of Economic Analysis, Census Bureau, Federal Reserve Board, FRED (Federal Reserve Bank of St. Louis) and U.S. Treasury.</small></section></div>`;
+  return `${heading('政策与经济日历','新闻热点','美国、中国、欧洲及其他主要市场的政策决定、数据发布与市场事件。')}${newsSummaryPanel(d.daily_summary)}${predictionPanel(d.prediction_markets)}<div class="event-grid"><section class="panel"><div class="event-toolbar"><h2>已发生 <span id="event-count" class="quiet"></span></h2><input id="event-search" type="search" aria-label="搜索事件" placeholder="搜索标题或来源"></div><div class="filters event-filters" role="group" aria-label="事件类别"><button class="selected" data-event-filter="all">全部</button><button data-event-filter="official">官方</button><button data-event-filter="media">媒体</button></div><div id="event-list"></div></section><section class="panel"><h2>未来七天</h2><p class="quiet">官方初步日程可能调整；未注明具体时刻的项目按全天日期显示。</p>${calendar.map(calendarRow).join('')}${released.length?`<h2 class="released-title">最近公布</h2>${released.map(calendarRow).join('')}`:''}<small class="calendar-attribution"><a href="https://xoomar.com/markets/calendar" target="_blank" rel="noopener">Data: XOOMAR</a> · Release dates and figures: Bureau of Labor Statistics, Bureau of Economic Analysis, Census Bureau, Federal Reserve Board, FRED (Federal Reserve Bank of St. Louis) and U.S. Treasury.</small></section></div>`;
 }
 function renderEventList(){
   const list=el('event-list');if(!list)return;
@@ -376,7 +389,7 @@ async function selectReport(id){
       summaryPanel.innerHTML=localizeHtml(`<div class="section-head"><div><h2>AI 当前市场总结</h2><p>${formatTime(d.stamp)} · 当前选中的研判 · #${d.id}</p></div>${chip(d.mode==='ai'?'AI':'规则','muted')}</div><div data-market-summary>${directionalSummary(marketSummary||'该期未保存 AI 市场总结。',d.narrative?.market_summary_directions,{research:true})}</div>${researchSources(d)}`);
     }
     reportEventLists.clear();
-    target.innerHTML=localizeHtml(`<div class="section-head"><div><h2>${formatTime(d.stamp)} · ${d.mode==='ai'?'AI':'规则'}研判</h2></div></div>${!summaryPanel&&marketSummary?`<section class="report-summary"><h3>当时的 AI 市场总结</h3>${directionalSummary(marketSummary,d.narrative?.market_summary_directions,{research:true})}</section>`:''}${d.snapshot.sectors.map(s=>sectorCard(s,d.narrative[s.id],null,{historical:true,forecasts:d.ai_forecasts||[]})).join('')}<p class="quiet trigger-guidance">边界随均线更新。连续两次越界确认方向，连续两次回到区间转为震荡。下一验证点为来源发布新数据后。</p>${sectorNews(d)}${eventDisclosure(`当时纳入研判的全部事件（${d.snapshot.events.length}）`,d.snapshot.events)}`);
+    target.innerHTML=localizeHtml(`<div class="section-head"><div><h2>${formatTime(d.stamp)} · ${d.mode==='ai'?'AI':'规则'}研判</h2></div></div>${!summaryPanel&&marketSummary?`<section class="report-summary"><h3>当时的 AI 市场总结</h3>${directionalSummary(marketSummary,d.narrative?.market_summary_directions,{research:true})}</section>`:''}${d.snapshot.sectors.map(s=>sectorCard(s,d.narrative[s.id],null,{historical:true,forecasts:d.ai_forecasts||[]})).join('')}<p class="quiet trigger-guidance">边界随均线更新。连续两次越界确认方向，连续两次回到区间转为震荡。下一验证点为来源发布新数据后。</p>${predictionPanel(d.snapshot.prediction_markets,true)}${sectorNews(d)}${eventDisclosure(`当时纳入研判的全部事件（${d.snapshot.events.length}）`,d.snapshot.events)}`);
     if(!summaryPanel)target.insertAdjacentHTML('beforeend',researchSources(d));
     target.insertAdjacentHTML('beforeend',aiForecasts(d));
     main.querySelectorAll('[data-report]').forEach(b=>b.classList.toggle('selected',b.dataset.report===String(id)));
@@ -448,8 +461,8 @@ const englishContentObserver=new MutationObserver(records=>{
 englishContentObserver.observe(main,{childList:true,subtree:true});
 function setPageLanguage(){
   document.documentElement.lang=isEnglish()?'en':'zh-CN';
-  const seoTitle=isEnglish()?'GloMAV | Free, Open-Source AI Market Analysis':'GloMAV｜免费开源的 AI 全球市场研判';
-  const seoDescription=isEnglish()?'GloMAV is a free, open-source AI dashboard for global markets. Get AI analysis in English and Chinese on market direction, reversal conditions, and risks.':'GloMAV 是免费开源的 AI 全球市场研判看板。AI 结合行情、宏观数据和过去 24 小时的重点新闻，分析市场方向、反转条件与风险，提供中英文研判。';
+  const seoTitle=isEnglish()?'GloMAV | AI Market Analysis':'GloMAV｜AI 全球市场研判';
+  const seoDescription=isEnglish()?'GloMAV is an AI dashboard for global markets. Get analysis in English and Chinese on market direction, reversal conditions, and risks.':'GloMAV 是 AI 全球市场研判看板，结合行情、宏观数据和过去 24 小时的重点新闻，分析市场方向、反转条件与风险，提供中英文研判。';
   document.title=seoTitle;
   document.querySelector('meta[name="description"]')?.setAttribute('content',seoDescription);
   document.querySelector('meta[property="og:title"]')?.setAttribute('content',seoTitle);

@@ -9,6 +9,8 @@ from unicodedata import normalize
 from . import store
 from .timing import CN
 
+RETIRED_ORACLE = 'The Oracle by Polymarket'
+
 ISO_TIMESTAMP=r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})'
 WINDOW_INTRO=re.compile(rf'^\s*(?:新闻)?窗口\s*(?:为|[：:])\s*{ISO_TIMESTAMP}\s*(?:至|到)\s*{ISO_TIMESTAMP}\s*[。.]\s*')
 SOURCE_INTRO=re.compile(
@@ -370,8 +372,8 @@ def window_events(db, when=None, limit=None, lang='zh'):
     cutoff = when - dt.timedelta(hours=24)
     day = when.astimezone(CN).date()
     # Stored events mix UTC, local offsets, and date-only values; check parsed timestamps.
-    rows = db.execute("SELECT * FROM events WHERE kind IN ('official','media') AND stamp>=? AND stamp<?",
-                      ((day-dt.timedelta(days=2)).isoformat(), (day+dt.timedelta(days=1)).isoformat()))
+    rows = db.execute("SELECT * FROM events WHERE kind IN ('official','media') AND stamp>=? AND stamp<? AND source IS NOT ?",
+                      ((day-dt.timedelta(days=2)).isoformat(), (day+dt.timedelta(days=1)).isoformat(), RETIRED_ORACLE))
     candidates = []
     for row in rows:
         event = dict(row)
@@ -396,6 +398,7 @@ def summary_view(db,when=None,lang='zh',timezone=CN):
         snap=json.loads(row['snapshot']);narrative=json.loads(row['narrative'])
         if snap.get('lang','zh')!=lang or not snap.get('news_window_start') or not narrative.get('news_summary'):continue
         refs=set(narrative.get('news_refs',[]));included=set(snap.get('news_window_event_ids',[]))
+        if any(e.get('source')==RETIRED_ORACLE and e.get('id') in refs | included for e in snap.get('events',[])):continue
         referenced={e['id']:e for e in snap.get('events',[]) if e.get('id') in refs}
         if refs and (set(referenced)!=refs or any(not known_at(event,when) or event_time(event['stamp'])<cutoff for event in referenced.values())):continue
         if current and (not refs or not refs<=included):continue

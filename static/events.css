@@ -1,4 +1,7 @@
 .event-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.event-toolbar h2{margin:0}.event-toolbar .quiet{font-weight:400;font-size:11px}.event-toolbar input{min-width:0;width:min(100%,280px);padding:8px 10px;border:1px solid #bbc8bd;border-radius:6px;background:#fff;color:var(--ink);font:inherit}.event-filters{margin:12px 0 5px}.event-more{margin:10px 0 0}
+.polymarket-panel{margin-bottom:15px}
+.polymarket-panel>summary{cursor:pointer;font-weight:700}
+.polymarket-panel>.event-row:last-child{border-bottom:0;padding-bottom:0}
 @media(min-width:831px){.event-grid{grid-template-columns:minmax(0,7fr) minmax(260px,3fr)}}
 @media(max-width:600px){.event-toolbar{align-items:flex-start;flex-direction:column}.event-toolbar input{width:100%}}
 /* White site canvas and surfaces. */

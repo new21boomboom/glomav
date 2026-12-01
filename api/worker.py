@@ -2,7 +2,7 @@ import argparse, concurrent.futures, datetime as dt, logging, os, re, sqlite3
 from dataclasses import dataclass, replace
 from urllib.parse import urlsplit
 import requests
-from . import feeds, store, runtime, custom, macro
+from . import feeds, store, runtime, custom, macro, news, polymarket
 from .timing import CN, clock
 from .catalog import SERIES, SINA_CHINA_INDEXES, SINA_DOMESTIC_FUTURES, SINA_OIL_FUTURES, SPOT_METAL_SYMBOLS, YAHOO_QUOTE_CODES
 
@@ -61,6 +61,7 @@ def tasks(config=None):
         Task('ecb_calendar','欧洲央行 · 会议日历',720,feeds.ecb_calendar),
         Task('fed_calendar','美联储 · 会议日历',120,feeds.fed_calendar),
         Task('google_news','Google 新闻 RSS · 英文与中文',15,feeds.google_news),
+        Task(polymarket.MARKET_TASK,'Polymarket · Gamma API',15,polymarket.fetch_markets),
     ]
 
     existing_task_keys={'kospi':'korea','taiwan':'taiwan'}
@@ -115,6 +116,14 @@ def run_task(task,backfill,config=None):
     fetch=lambda: feeds.china_macro(True) if task.key=='nbs' and backfill else task.fetch()
     availability = {}
     try:
+        if task.key==polymarket.MARKET_TASK:
+            stamp, signals=task.fetch()
+            with store.session() as db:
+                polymarket.save_cache(db,task.key,stamp,signals)
+                db.execute('INSERT OR REPLACE INTO jobs(name,checked,success,error,failures) VALUES(?,?,?,NULL,0)',
+                           (task.key,stamp,stamp))
+            log.info('%s: %s prediction market signals',task.key,len(signals))
+            return
         backups={target:entry for target,entry in config.get('source_backups',{}).items() if entry['task']==task.key}
         if backups:
             from . import source_failover
@@ -158,11 +167,10 @@ def run_task(task,backfill,config=None):
                 db.executemany('INSERT INTO cpi_unavailable(series,period,baseline) VALUES(?,?,?)',
                                ((series,*periods) for series,periods in availability.items()))
             news_cutoff=dt.datetime.now(store.UTC)-dt.timedelta(days=7)
-            from .news import event_time
             for item in events:
                 title,stamp,source,url,kind,topic,*metadata=item
                 if kind in ('official','media'):
-                    published=event_time(stamp)
+                    published=news.event_time(stamp)
                     if published is None or published < news_cutoff:
                         continue
                 period_label,previous,forecast,actual,unit=(metadata+[None]*5)[:5]
@@ -201,12 +209,18 @@ def translate_events(force=False):
     from .engine import model_enabled,model_error_detail,translate_event_titles
     if not model_enabled('translation'):return {'zh':{'status':'disabled'},'en':{'status':'disabled'}}
     now=dt.datetime.now(store.UTC);local_today=now.astimezone(CN).date();start=(local_today-dt.timedelta(days=14)).isoformat();end=(local_today+dt.timedelta(days=8)).isoformat()
-    with store.session() as db:interval=int(store.setting(db,'translation_interval',5))
     with store.session() as db:
+        interval=int(store.setting(db,'translation_interval',5))
+        pending=polymarket.pending_titles(db,now,runtime.read(db))
         todo={
-            'zh':[dict(row) for row in db.execute('SELECT id,title FROM events WHERE title_zh IS NULL AND stamp>=? AND stamp<? ORDER BY CASE WHEN kind=\'official\' THEN 0 ELSE 1 END,stamp DESC,id DESC LIMIT 80',(start,end))],
-            'en':[dict(row) for row in db.execute('SELECT id,title FROM events WHERE title_en IS NULL AND stamp>=? AND stamp<? ORDER BY CASE WHEN kind=\'official\' THEN 0 ELSE 1 END,stamp DESC,id DESC LIMIT 80',(start,end))],
+            'zh':[dict(row) for row in db.execute('SELECT id,title FROM events WHERE title_zh IS NULL AND stamp>=? AND stamp<? AND source IS NOT ? ORDER BY CASE WHEN kind=\'official\' THEN 0 ELSE 1 END,stamp DESC,id DESC LIMIT 80',(start,end,news.RETIRED_ORACLE))],
+            'en':[dict(row) for row in db.execute('SELECT id,title FROM events WHERE title_en IS NULL AND stamp>=? AND stamp<? AND source IS NOT ? ORDER BY CASE WHEN kind=\'official\' THEN 0 ELSE 1 END,stamp DESC,id DESC LIMIT 80',(start,end,news.RETIRED_ORACLE))],
         }
+    # Reserve space in the Chinese batch so a busy news queue cannot starve displayed titles.
+    news_rows=todo['zh']
+    next_id=max((row['id'] for row in news_rows),default=0)+1
+    polymarket_rows=dict(enumerate(pending,next_id))
+    todo['zh']=[{'id':ident,'title':title} for ident,title in polymarket_rows.items()]+news_rows[:80-len(polymarket_rows)]
     results={}
     for lang,rows in todo.items():
         if not rows:
@@ -227,7 +241,11 @@ def translate_events(force=False):
             checked = store.now()
             with store.session() as db:
                 db.execute('BEGIN IMMEDIATE')
-                db.executemany(f'UPDATE events SET {field}=? WHERE id=? AND {field} IS NULL',[(title,ident) for ident,title in titles.items()])
+                extra=polymarket_rows if lang=='zh' else {}
+                db.executemany(f'UPDATE events SET {field}=? WHERE id=? AND {field} IS NULL',
+                               [(title,ident) for ident,title in titles.items() if ident not in extra])
+                db.executemany('INSERT OR IGNORE INTO polymarket_titles(title,title_zh) VALUES(?,?)',
+                               [(extra[ident],title) for ident,title in titles.items() if ident in extra])
                 db.execute('''INSERT INTO jobs(name,checked,success,error,failures) VALUES(?,?,?,?,?)
                     ON CONFLICT(name) DO UPDATE SET checked=excluded.checked,
                     success=COALESCE(excluded.success,jobs.success),error=excluded.error,

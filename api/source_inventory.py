@@ -3,7 +3,7 @@ from dataclasses import dataclass
 import datetime as dt
 from urllib.parse import quote, urlsplit
 
-from . import feeds, macro
+from . import feeds, macro, polymarket
 from .catalog import BAO, SINA_CHINA_INDEXES, SINA_DOMESTIC_FUTURES, SINA_OIL_FUTURES, SPOT_METAL_SYMBOLS, YAHOO_QUOTE_CODES
 
 YAHOO = 'https://query1.finance.yahoo.com/v8/finance/chart/'
@@ -64,6 +64,7 @@ SOURCES = {
     'quote_dxy': Source((SINA,), ('dxy',), 'quote', 'JSONP'),
     'quote_kospi': Source(('https://m.stock.naver.com/api/index/KOSPI/basic',), ('kospi',), 'quote'),
     'quote_taiwan': Source(('https://mis.twse.com.tw/stock/api/getStockInfo.jsp',), ('taiwan',), 'quote'),
+    polymarket.MARKET_TASK: Source((polymarket.MARKETS,), kind='prediction', publisher='Polymarket'),
 }
 for key in ('btc','eth'):
     SOURCES[key] = Source((feeds.KRAKEN,), (key,))
