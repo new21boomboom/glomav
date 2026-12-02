@@ -45,10 +45,10 @@ class SourceAuditVerification(unittest.TestCase):
             candidate = source_audit.catalog_candidate(verified)
         self.assertEqual(candidate['status'], 'verified')
         unavailable = source_audit.CATALOGS[1]
-        with patch.object(source_audit, 'public_get', side_effect=ValueError('HTTP 403')):
+        with patch.object(source_audit, 'public_get', side_effect=ValueError('HTTP 404')):
             candidate = source_audit.catalog_candidate(unavailable)
         self.assertEqual(candidate['status'], 'unavailable')
-        self.assertEqual(candidate['detail'], 'HTTP 403')
+        self.assertEqual(candidate['detail'], 'HTTP 404')
     def test_custom_obs_expiration_follows_admin_fresh_days(self):
         from api.catalog import registry
         with store.session() as db:

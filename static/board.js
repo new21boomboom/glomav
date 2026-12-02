@@ -1,5 +1,5 @@
 import {heatmaps, initHeatmaps} from './heatmaps.js?v=6';
-import {lang, isEnglish, setLanguage, localizeHtml, localizeLabel, marketGroupLabel} from './i18n.js?v=market-news-1';
+import {lang, isEnglish, setLanguage, localizeHtml, localizeLabel, marketGroupLabel} from './i18n.js?v=vix-label-space-1';
 
 const el = (id) => document.getElementById(id);
 const main = el('main');
@@ -82,8 +82,7 @@ function priceDelta(price){
 function cardQuote(item){
   const quote=item.quote;
   if(!quote)return null;
-  const status=item.clock?.state==='休市'?'最近报价':'最新报价';
-  return {...quote,status,change:priceDelta(quote),fresh:true};
+  return {...quote,status:'最近报价',change:priceDelta(quote),fresh:true};
 }
 function cardDelta(item,quote){
   return quote?.change??(item.price?priceDelta(item.price):delta(item.points,item.unit,item.key));
@@ -93,7 +92,7 @@ function ticker(item){
   const d=cardDelta(item,quote);
   const label=quote?quote.status:item.freq;
   const stamp=quote?.stamp??p?.period;
-  const name=localizeLabel(item.key==='vix'?'VIX恐慌指数':item.name);
+  const name=localizeLabel(item.key==='vix'?'VIX 恐慌指数':item.name);
   return `<article class="ticker"><div class="ticker-label">${esc(name)}</div><div class="ticker-val mono">${fmt(quote?.value??p?.value)}</div>${spark(item.points,d.side)}<div class="ticker-meta"><b class="${d.side>0?'pos':d.side<0?'neg':''}">${d.text}</b><span>${esc(label)} · ${formatTime(stamp)}</span></div></article>`;
 }
 function condition(frame, unit, next, showGuidance=true){
@@ -113,7 +112,8 @@ function forecastPanel(rows,point){
 function sectorPrice(price, showName=false){
   if(!price)return '';
   const english=isEnglish(), quoted=price.kind==='quote';
-  const label=quoted?(english?'Price at report time':'研判时点行情'):(english?'Published observation':'已发布行情');
+  const label=price.session_closed?(english?'Post-close quote':'收盘后报价'):
+    quoted?(english?'Price at report time':'研判时点行情'):(english?'Published observation':'已发布行情');
   const direction=price.direction>0?'pos':price.direction<0?'neg':'';
   const priceNumber=new Intl.NumberFormat(english?'en-US':'zh-CN',{maximumFractionDigits:6});
   const change=price.change_pct==null?'':` · <b class="${direction}">${signed(price.change_pct)}%</b> ${quoted?(english?'vs. prior close':'较前收'):(english?'vs. previous observation':'较前值')} ${priceNumber.format(price.previous_close)}${price.previous_session_date?` (${formatTime(price.previous_session_date)})`:''}`;
@@ -186,7 +186,7 @@ function overview(d){
   records.sort((a,b)=>rank(b)-rank(a));
   const changes=d.changes||[];
   const notes=changes.map(item=>[item.name,`${signed(item.change_pct,2)}% · ${item.multiple} 倍常态波动 · ${formatTime(item.previous_period)} 至 ${formatTime(item.period)}`,item.url]);
-  const crossLabels={sp500:'标普 500',vix:'VIX恐慌指数',hy_oas:'高收益债利差',real10:'美国 10 年期实际利率',dxy:'美元指数 · DXY'};
+  const crossLabels={sp500:'标普 500',vix:'VIX 恐慌指数',hy_oas:'高收益债利差',real10:'美国 10 年期实际利率',dxy:'美元指数 · DXY'};
   const crossMarket=Object.values(d.cross_market||{}).map(item=>{
     const quote=cardQuote(item),p=item.points.at(-1),change=cardDelta(item,quote);
     const state=quote?.status??(!p?'未取得':!item.fresh?'数据滞后':item.freq.includes('分钟')?'盘中':item.freq==='日度参考价'?item.freq:'最近收盘');
@@ -213,10 +213,10 @@ function marketCard(s){
   const quote=cardQuote(s),p=s.points.at(-1);
   const d=cardDelta(s,quote);
   const trendClass=d.side>0?'up':d.side<0?'down':'flat';
-  const state=!p?'未取得':!s.fresh?'数据滞后':s.clock?.state==='休市'?'最近收盘':s.freq.includes('分钟')&&s.clock?.state==='交易中'?'盘中':'已更新';
-  const badge=quote?.status??(p?(s.fresh?s.clock.state:'数据滞后'):'未取得');
+  const state=s.clock?.state==='休市'?'最近收盘':s.freq.includes('分钟')&&s.clock?.state==='交易中'?'盘中':'';
+  const badge=quote?.status??(p?s.clock.state:'未取得');
   const titleSource=quote?`${esc(quote.source)} · ${esc(s.freq)}`:`${esc(s.source)} · ${esc(s.freq)}`;
-  return `<details class="market-card" data-market-key="${esc(s.key)}"><summary><span class="market-card-label"><b>${esc(s.name)}</b></span>${chip(badge,(quote?.fresh??s.fresh)?trendClass:'muted')}<small class="market-card-source">${titleSource}</small><strong class="mono">${fmt(quote?.value??p?.value)}<small>${esc(s.unit)}</small></strong>${spark(s.points,d.side)}<small class="market-observation"><b class="${d.side>0?'pos':d.side<0?'neg':''}">${d.text}</b><span class="market-period-status">${formatTime(quote?.stamp??p?.period)}${quote?'':` · ${state}`}</span><span class="market-collected">采集 ${formatTime(quote?.seen??p?.seen)}</span></small></summary><div class="market-more"></div></details>`;
+  return `<details class="market-card" data-market-key="${esc(s.key)}"><summary><span class="market-card-label"><b>${esc(s.name)}</b></span>${chip(badge,(quote||p)?trendClass:'muted')}<small class="market-card-source">${titleSource}</small><strong class="mono">${fmt(quote?.value??p?.value)}<small>${esc(s.unit)}</small></strong>${spark(s.points,d.side)}<small class="market-observation"><b class="${d.side>0?'pos':d.side<0?'neg':''}">${d.text}</b><span class="market-period-status">${formatTime(quote?.stamp??p?.period)}${!quote&&p&&state?` · ${state}`:''}</span><span class="market-collected">采集 ${formatTime(quote?.seen??p?.seen)}</span></small></summary><div class="market-more"></div></details>`;
 }
 function marketDetail(s){
   const quote=cardQuote(s),p=s.points.at(-1);

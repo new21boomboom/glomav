@@ -7,6 +7,12 @@ from . import news
 from .source_inventory import public_url
 from .timing import NY
 
+
+def event_source_url(value):
+    if isinstance(value, str) and value.startswith("http://www.boj.or.jp/"):
+        value = "https://" + value[len("http://"):]
+    return public_url(value)
+
 REGIONS = ('US','CN','Europe','Japan','Korea','Taiwan','Hong Kong','Canada','Australia','India',
            'Brazil','Mexico','Chile','Colombia','Argentina','Peru')
 KINDS = ('official','media','calendar')
@@ -22,10 +28,19 @@ AGENCIES = {
     'pboc': ('CN', 'pboc', '中国人民银行'),
     'ecb': ('Europe', 'ecb', '欧洲央行'),
     'boj': ('Japan', 'boj', '日本银行', 'bank of japan'),
+    'bok': ('Korea', 'bok', '韩国央行', 'bank of korea'),
+    'cbc': ('Taiwan', 'cbc', '台湾中央银行', 'central bank of the republic of china'),
+    'hkma': ('Hong Kong', 'hkma', '香港金融管理局', 'hong kong monetary authority'),
+    'boc': ('Canada', 'boc', '加拿大央行', 'bank of canada'),
+    'rba': ('Australia', 'rba', '澳大利亚储备银行', 'reserve bank of australia'),
+    'rbi': ('India', 'rbi', '印度储备银行', 'reserve bank of india'),
 }
 AGENCY_NAMES = {name:(key, aliases[0]) for key, aliases in AGENCIES.items() for name in aliases[1:]}
 REGIONAL_TOPICS = {'中国市场':'CN','中国数据':'CN','中国经济':'CN','中国政策':'CN','美国数据':'US',
-                   '美国政策':'US','欧洲政策':'Europe','日本政策与经济':'Japan'}
+                   '美国政策':'US','欧洲政策':'Europe','日本政策与经济':'Japan','韩国政策与经济':'Korea',
+                   '台湾经济与金融':'Taiwan','香港金融与市场':'Hong Kong','加拿大政策':'Canada',
+                   '加拿大政策与经济':'Canada','澳大利亚政策':'Australia','澳大利亚政策与经济':'Australia',
+                   '印度政策与经济':'India'}
 REGIONAL_TERMS = {
     'US': r'\b(?:united states|wall street|federal reserve|fomc)\b|\bu\.s\.(?!\w)|\bus(?= (?:cpi|pce|gdp|inflation|payrolls?|stocks?|treasuries)\b)|美国|美联储',
     'CN': r'\b(?:china|chinese stocks|pboc)\b|中国|A股|央行逆回购',
@@ -57,6 +72,13 @@ CALENDAR_TITLES = (
 def agency(item):
     source = str(item.get('source') or '').strip().casefold()
     source = re.sub(r'^xoomar\s*[·:–-]\s*', '', source)
+    if item.get('kind')=='media':
+        aliases={'bloomberg.com':'bloomberg','www.bloomberg.com':'bloomberg',
+                 'reuters.com':'reuters','www.reuters.com':'reuters',
+                 'yahoo! finance':'yahoo finance','finance.yahoo.com':'yahoo finance',
+                 '手机新浪网':'新浪','新浪财经':'新浪','新浪网':'新浪','新浪财经_金融信息服务商':'新浪',
+                 '新浪新闻_手机新浪网':'新浪','sohu':'搜狐'}
+        source=aliases.get(source,source)
     return AGENCY_NAMES.get(source, (source, None))
 
 
@@ -69,6 +91,8 @@ def regions_for(item):
     matches = [name for name, pattern in REGIONAL_TERMS.items() if pattern.search(title)]
     if matches:
         return matches, 'headline'
+    if re.search(r'\b(?:global|worldwide|cross.market)\b|全球|跨市场|国际市场',title,re.I):
+        return ['Global'], 'headline'
     return ([topic_region], 'topic') if topic_region else ([], 'unclassified')
 
 
@@ -208,9 +232,9 @@ def coverage_details(records, sources, per_kind=50):
                         by_region[region] = basis
             rollups[kind,item['source'],item['topic']].append(item)
         sample = {key:primary.get(key) for key in ('id','title','stamp','source','topic')}
-        sample.update(url=public_url(primary.get('url')), regions=sorted(by_region), region_basis=by_region,
+        sample.update(url=event_source_url(primary.get('url')), regions=sorted(by_region), region_basis=by_region,
                       duplicates=len(group)-1,
-                      providers=[{'source':item.get('source'),'url':public_url(item.get('url'))} for item in group if item is not primary][:5])
+                      providers=[{'source':item.get('source'),'url':event_source_url(item.get('url'))} for item in group if item is not primary][:5])
         metric = metrics[kind]
         metric['raw'] += len(group)
         metric['unique'] += 1
@@ -237,7 +261,7 @@ def coverage_details(records, sources, per_kind=50):
                     for count,source,topic,latest in ranked[:per_kind])
     matrix = []
     for kind in KINDS:
-        for region in (*REGIONS,'Unclassified'):
+        for region in (*REGIONS,'Global','Unclassified'):
             entry = regions[kind,region]
             configured = [source for source in sources if source['enabled'] and source['region']==region
                           and source['kind']==('calendar' if kind=='calendar' else 'news')
@@ -252,10 +276,10 @@ def coverage_details(records, sources, per_kind=50):
             elif len(failures)==len(configured):
                 status = 'collection_failed'
             elif successful and len(successful)==len(configured) and kind in ('official','calendar'):
-                status = 'no_expected_release' if kind=='calendar' else 'no_recent_publication'
+                status = 'no_listed_release' if kind=='calendar' else 'no_recent_publication'
             else:
                 status = 'partial_coverage'
-            if region=='Unclassified' and not entry['unique']:
+            if region in ('Global','Unclassified') and not entry['unique']:
                 continue
             matrix.append({'kind':kind,'region':region,'issue':status,'unique':entry['unique'],
                            'publishers':len(entry['publishers']),'configured':len(configured),

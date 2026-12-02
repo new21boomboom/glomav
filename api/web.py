@@ -15,7 +15,7 @@ from .admin import router as admin_router, init as admin_init
 from .catalog import SERIES, registry, default_market_cards, MARKET_HIDDEN_KEYS
 from .engine import RULE_VERSION, merge_calendar_events, model_enabled, recent_events, snapshot, market_changes
 from .timing import clock, fresh
-from .quotes import daily_history, market_quotes, usable_quote, price_observation
+from .quotes import daily_history, latest_card_quote, market_quotes, price_observation
 
 ROOT = Path(__file__).resolve().parents[1] / 'static'
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -129,11 +129,13 @@ def overview_points(rows):
 
 def market_card(key, series, rows, quotes, when):
     last = rows[-1] if rows else None
-    quote = usable_quote(quotes.get(key), last, when)
+    mark = clock(series.market, when)
+    close = mark.get('last_close') if last and last['period'] == mark['last'] and mark['state'] not in ('交易中','午间休市') else None
+    quote = latest_card_quote(quotes.get(key), last, close)
     provider=(last or {}).get('source') or series.source
     return {'key': key, **asdict(series), 'source':quote['source'] if quote else provider, 'quote': quote,
             'price': price_observation(series, rows, quote) if not quote else None,
-            'fresh': fresh(series, last, when) if last else False, 'clock': clock(series.market, when)}
+            'fresh': fresh(series, last, when) if last else False, 'clock': mark}
 
 
 

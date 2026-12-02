@@ -70,9 +70,14 @@ INDEX_QUOTES = {
     'taiwan':('^TWII','台湾加权指数 · TAIEX','全球股市','XTAI'),
     'dax':('^GDAXI','德国 DAX 指数','全球股市','XETR'),
     'stoxx50':('^STOXX50E','欧洲斯托克 50 指数','全球股市','XETR'),
+    'nifty50':('^NSEI','印度 NIFTY 50 指数','全球股市','XBOM'),
+    'jkse':('^JKSE','印尼雅加达综合指数','全球股市','XIDX'),
+    'bovespa':('^BVSP','巴西 Ibovespa 指数','全球股市','BVMF'),
 }
 for key,(_,name,group,market) in INDEX_QUOTES.items():
     add(key,name,group,'点','日线','Yahoo Finance · 指数',market)
+EMERGING_MARKET_REFERENCES = ('nifty50','vnindex','jkse','bovespa')
+add('vnindex','越南 VN-Index','全球股市','点','日线','VNDIRECT','XVN')
 for key,name in [('nqintel','纳斯达克 CTA 人工智能指数 · NQINTEL'),('nqrobo','纳斯达克 CTA AI 与机器人指数 · NQROBO')]:
     add(key,name,'美国股市','点','日线','FRED · Nasdaq','XNYS')
 SERIES['hstech'] = Series('恒生科技指数','中国股市','点','日线','东方财富 · 指数','XHKG')
@@ -86,7 +91,7 @@ add('corepce_mom','美国核心 PCE · 季调环比','宏观','%','月度','BEA 
 add('corepce_yoy','美国核心 PCE · 同比','宏观','%','月度','BEA / FRED',max_age_days=95)
 add('cpi_nowcast','美国核心 CPI · 环比模型预测','宏观','%','模型估计','克利夫兰联储',max_age_days=8)
 add('pce_nowcast','美国核心 PCE · 环比模型预测','宏观','%','模型估计','克利夫兰联储',max_age_days=8)
-add('vix','VIX恐慌指数','宏观','点','日线','Cboe','VIX')
+add('vix','VIX 恐慌指数','美国股市','点','日线','Cboe','VIX')
 add('dxy','美元指数 · DXY','外汇','点','日线','Sina Finance')
 add('wti_futures','WTI 原油期货','能源','美元/桶','日线','Sina Finance')
 add('brent_futures','Brent 原油期货','能源','美元/桶','日线','Sina Finance')
@@ -98,6 +103,7 @@ SINA_CHINA_INDEXES = {'csi300': ('sh000300', '沪深300'), 'sse': ('sh000001', '
 DAILY_WITH_LEGACY_SNAPSHOTS = frozenset(SPOT_METAL_SYMBOLS) | SINA_OIL_FUTURES.keys()
 YAHOO_QUOTE_CODES = {
     **{key:(definition[0],'INDEX') for key,definition in INDEX_QUOTES.items()},
+    'vnindex':('^VNINDEX.VN','INDEX'),
     'csi300':('000300.SS','INDEX'), 'chinext':('399006.SZ','INDEX'),
     'hstech':('HSTECH.HK','INDEX'), 'nqintel':('^NQINTEL','INDEX'),
     'nqrobo':('^NQROBO','INDEX'), 'vix':('^VIX','INDEX'),
@@ -115,6 +121,7 @@ def registry(db=None,config=None):
 
 MARKET_HIDDEN_KEYS = frozenset(('btc_5m','eth_5m'))
 MARKET_CARD_PRIORITY = {
+    '全球股市': ('nikkei225','kospi','taiwan','dax','stoxx50',*EMERGING_MARKET_REFERENCES),
     '利率': ('us2','us10','real10','us10_2','cn10','ea_aaa10','hy_oas'),
     '能源': ('wti_futures','brent_futures','wti','brent','oilstock'),
 }

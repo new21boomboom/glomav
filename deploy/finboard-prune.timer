@@ -1,5 +1,5 @@
 [Unit]
-Description=Delete Finboard news older than seven days
+Description=Prune Finboard news by type: media 7 days, official 30 days
 
 [Timer]
 OnCalendar=*-*-* 03:17:00

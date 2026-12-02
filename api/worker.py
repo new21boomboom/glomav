@@ -20,6 +20,7 @@ def tasks(config=None):
     config=runtime.read() if config is None else config
     builtins = [
         Task('bao','BaoStock · 中国指数',60,feeds.bao),
+        Task('index_vnindex','VNDIRECT · 越南 VN-Index · 日线',60,feeds.vietnam_history),
         Task('index_hstech','东方财富 · 恒生科技指数',5,feeds.hang_seng_tech),
         Task('silver','Sina Finance · 白银主力合约结算',60,lambda:feeds.sina_domestic_futures_history('silver')),
         Task('gold_futures','Sina Finance · 黄金主力合约日线',60,lambda:feeds.sina_domestic_futures_history('au_main')),
@@ -57,6 +58,16 @@ def tasks(config=None):
         Task('ecb_news','欧洲央行 · 公告',15,feeds.ecb_news),
         Task('sec_news','美国 SEC · 公告',15,feeds.sec_news),
         Task('boj_news','日本银行 · 公告',15,feeds.boj_news),
+        Task('bok_news','韩国央行 · 公告',15,feeds.bok_news),
+        Task('cbc_news','台湾中央银行 · 公告',15,feeds.cbc_news),
+        Task('hkma_news','香港金融管理局 · 公告',15,feeds.hkma_news),
+        Task('boc_news','加拿大央行 · 公告',15,feeds.boc_news),
+        Task('rba_news','澳大利亚储备银行 · 公告',15,feeds.rba_news),
+        Task('rbi_news','印度储备银行 · 公告',15,feeds.rbi_news),
+        Task('bok_calendar','韩国央行 · 发布日程',720,feeds.bok_calendar),
+        Task('boj_calendar','日本银行 · 发布日程',720,feeds.boj_calendar),
+        Task('boc_calendar','加拿大央行 · 会议日历',720,feeds.boc_calendar),
+        Task('rba_calendar','澳大利亚储备银行 · 发布日程',720,feeds.rba_calendar),
         Task('nbs_calendar','国家统计局 · 发布日程',720,feeds.nbs_calendar),
         Task('ecb_calendar','欧洲央行 · 会议日历',720,feeds.ecb_calendar),
         Task('fed_calendar','美联储 · 会议日历',120,feeds.fed_calendar),
@@ -73,10 +84,10 @@ def tasks(config=None):
                          lambda key=key:feeds.yahoo_quote(key)) for key in YAHOO_QUOTE_CODES
                     if key not in SINA_CHINA_INDEXES and key not in ('kospi', 'taiwan'))
     builtins.append(Task('quote_kospi', 'Naver Finance · KOSPI · 实时报价', 5, feeds.kospi_quote))
-    builtins.append(Task('quote_taiwan', 'TWSE · 台湾加权指数 · 实时报价', 5, feeds.taiwan_quote))
+    builtins.append(Task('quote_taiwan', 'TWSE / Yahoo Finance · 台湾加权指数 · 报价', 5, feeds.taiwan_index_quote))
     for key in SINA_CHINA_INDEXES:
         builtins.append(Task('quote_' + key, 'Sina Finance · ' + SERIES[key].name + ' · 报价', 5,
-                             lambda key=key: feeds.sina_index_quote(key)))
+                             lambda key=key: feeds.china_index_quote(key)))
     for key in SINA_DOMESTIC_FUTURES:
         builtins.append(Task('quote_' + key, 'Sina Finance · ' + SERIES[key].name + ' · 报价', 5,
                              lambda key=key: feeds.sina_domestic_futures_quote(key)))
@@ -213,8 +224,8 @@ def translate_events(force=False):
         interval=int(store.setting(db,'translation_interval',5))
         pending=polymarket.pending_titles(db,now,runtime.read(db))
         todo={
-            'zh':[dict(row) for row in db.execute('SELECT id,title FROM events WHERE title_zh IS NULL AND stamp>=? AND stamp<? AND source IS NOT ? ORDER BY CASE WHEN kind=\'official\' THEN 0 ELSE 1 END,stamp DESC,id DESC LIMIT 80',(start,end,news.RETIRED_ORACLE))],
-            'en':[dict(row) for row in db.execute('SELECT id,title FROM events WHERE title_en IS NULL AND stamp>=? AND stamp<? AND source IS NOT ? ORDER BY CASE WHEN kind=\'official\' THEN 0 ELSE 1 END,stamp DESC,id DESC LIMIT 80',(start,end,news.RETIRED_ORACLE))],
+            'zh':[dict(row) for row in db.execute('SELECT id,title FROM events WHERE title_zh IS NULL AND stamp>=? AND stamp<? AND source IS NOT ? ORDER BY CASE WHEN kind=\'calendar\' THEN 0 WHEN kind=\'official\' THEN 1 ELSE 2 END,stamp DESC,id DESC LIMIT 80',(start,end,news.RETIRED_ORACLE))],
+            'en':[dict(row) for row in db.execute('SELECT id,title FROM events WHERE title_en IS NULL AND stamp>=? AND stamp<? AND source IS NOT ? ORDER BY CASE WHEN kind=\'calendar\' THEN 0 WHEN kind=\'official\' THEN 1 ELSE 2 END,stamp DESC,id DESC LIMIT 80',(start,end,news.RETIRED_ORACLE))],
         }
     # Reserve space in the Chinese batch so a busy news queue cannot starve displayed titles.
     news_rows=todo['zh']

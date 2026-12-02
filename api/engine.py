@@ -10,17 +10,23 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 import requests
 from . import store
-from .catalog import SERIES, registry
+from .catalog import EMERGING_MARKET_REFERENCES, SERIES, registry
 from . import runtime
 from . import forecast, news, polymarket, research
 from .timing import clock, fresh
 from .event_coverage import merge_calendar_events
-from .quotes import daily_history, market_quotes, price_observation, usable_quote
+from .quotes import daily_history, market_quotes, price_observation, research_quote
 
 RULE_VERSION = '2026.11.11'
+MARKET_CHANGE_MIN_MULTIPLE = 1.25
+MARKET_CHANGE_MIN_ABS_PCT = 1.0
 AI_CALLS_PER_CYCLE = 4
 AI_RETRY_DELAYS = (1, 2, 4)
 log = logging.getLogger('finboard')
+
+
+class SectorTextError(ValueError):
+    pass
 
 @dataclass(frozen=True)
 class Sector:
@@ -34,8 +40,7 @@ class Sector:
 SECTORS = (
     Sector('us','美国股市',('sp500',),('nasdaq100','nasdaq','nqintel','nqrobo','us10','uscore_yoy','corepce_yoy','jobs_delta','hy_oas','vix'), '比较美股趋势与 AI 指数、长端利率、就业、信用利差和核心通胀。'),
     Sector('chips','美国半导体',('sox',),('sp500','nqintel','nqrobo','us10','uscore_yoy'), '比较半导体与 AI、机器人指数及美国广义权益强弱，关注指引与资本支出。'),
-    Sector('cn','中国股市',('csi300',),('sse','szse','chinext','pmi','cncpi','industry','retail','cnrate'), '观察沪深 300 成交确认与成长、工业和消费数据。'),
-    Sector('hk','香港股市',('hsi_daily',),('hstech','pmi','usdcny'), '依据恒生指数与恒生科技指数判断香港市场方向。'),
+    Sector('cn','中国股市',('csi300',),('sse','szse','chinext','hsi_daily','hstech','pmi','cncpi','industry','retail','cnrate'), '以沪深 300 为方向基准，观察成交确认与成长、工业和消费数据。恒生和恒生科技用于交叉验证。'),
     Sector('eu','欧洲股市',('stoxx50',),('eurusd','us10'), '依据欧洲斯托克 50 指数判断，并关注汇率和欧美利率。'),
     Sector('jp','日本股市',('nikkei225',),('usdjpy',), '观察日经 225 指数与日元的联动。'),
     Sector('tw','台湾股市',('taiwan',),('usdcny','eurusd'), '以台湾加权指数观察大盘方向，留意外资与汇率变化。'),
@@ -124,7 +129,7 @@ def merge_live_bar(rows, bar):
         return rows, None
     result=list(rows)
     point={k:bar.get(k) for k in ('series','period','value','amount','url','source','stamp','session_date','seen')}
-    point['live']=True
+    point['live']=not bar.get('session_closed', False)
     if result and result[-1]['period']==point['period']:
         result[-1]={**result[-1],**point}
     elif not result or point['period']>result[-1]['period']:
@@ -153,7 +158,7 @@ def market_changes(db,keys,when=None):
         current=returns[-1];baseline=statistics.median(abs(value) for value in returns[-21:-1])
         if not math.isfinite(baseline) or baseline<=0:continue
         multiple=abs(current)/baseline
-        if multiple<2:continue
+        if multiple<MARKET_CHANGE_MIN_MULTIPLE or abs(current)<MARKET_CHANGE_MIN_ABS_PCT:continue
         changes.append({'key':key,'name':series.name,'group':series.group,'change_pct':round(current,3),
                         'multiple':round(multiple,1),'period':points[-1]['period'],'previous_period':points[-2]['period'],
                         'seen':points[-1]['seen'],'source':points[-1].get('source') or series.source,'url':points[-1]['url'],'freq':series.freq})
@@ -251,7 +256,7 @@ def snapshot(db,lang='zh',*,include_news=True,quotes=None,when=None):
     all_rows={key:daily_history(db,key,series,130,when) for key,series in definitions.items()}
     if quotes is None:
         quotes=market_quotes(db,all_rows)
-    live_quotes={key:usable_quote(quote, all_rows[key][-1] if all_rows[key] else None, when)
+    live_quotes={key:research_quote(definitions[key], quote, all_rows[key][-1] if all_rows[key] else None, when)
                  for key,quote in quotes.items() if key in definitions}
     prices={}
     views=[]
@@ -312,7 +317,12 @@ def snapshot(db,lang='zh',*,include_news=True,quotes=None,when=None):
              and news.event_time(e['stamp'])<cutoff][:12]
     window_ids=[e['id'] for e in daily]
     signals=polymarket.current_markets(db,when,config)
-    return {'sectors':views,'events':daily+context,'prediction_markets':signals,'news_date':when.astimezone(store.UTC).date().isoformat(),'news_as_of':when.isoformat(timespec='seconds'),'news_window_start':cutoff.isoformat(timespec='seconds'),'news_window_end':when.isoformat(timespec='seconds'),'news_window_event_ids':window_ids,'today_event_ids':window_ids,'version':RULE_VERSION,'config_revision':config.get('analysis_revision',''),'lang':lang}
+    references = {}
+    for key in EMERGING_MARKET_REFERENCES:
+        series, rows, quote = definitions[key], all_rows[key], live_quotes.get(key)
+        if quote or (rows and fresh(series, rows[-1], when)):
+            references[key] = price_observation(series, rows, quote)
+    return {'sectors':views,'market_references':references,'events':daily+context,'prediction_markets':signals,'news_date':when.astimezone(store.UTC).date().isoformat(),'news_as_of':when.isoformat(timespec='seconds'),'news_window_start':cutoff.isoformat(timespec='seconds'),'news_window_end':when.isoformat(timespec='seconds'),'news_window_event_ids':window_ids,'today_event_ids':window_ids,'version':RULE_VERSION,'config_revision':config.get('analysis_revision',''),'lang':lang}
 
 
 def effective_signature(snap):
@@ -322,7 +332,10 @@ def effective_signature(snap):
             if not row['previous']:return None
             return int((row['value']/row['previous']-1)*100) if abs(row['value']/row['previous']-1)>=.01 else 0
         return row['id']
-    signature={'lang':snap.get('lang','zh'),'version':snap['version'],'config_revision':snap.get('config_revision',''), 'sectors':[(x['id'],x['primary'],x['point']['id'] if x['point'] else None,(x.get('trend_point') or {}).get('period'),(x.get('trend_point') or {}).get('value'),(x.get('trend_point') or {}).get('amount'),[f['side'] for f in x['frames'].values()],{k:evidence_key(k,r) for k,r in x['evidence'].items()}) for x in snap['sectors']],'price_facts':[{k:(p['kind'],p['session_date'],p['value'],p['previous_close']) for k,p in x.get('market_prices',{}).items()} for x in snap['sectors']],'events':[(e['id'],[source['id'] for source in e.get('related_sources',[])]) for e in snap['events']],'news_window_event_ids':snap.get('news_window_event_ids',snap.get('today_event_ids',[])),'research':[(e['id'],e['status']) for e in snap.get('research_sources',[])],'forecast_targets':snap.get('forecast_targets',[])}
+    signature={'lang':snap.get('lang','zh'),'version':snap['version'],'config_revision':snap.get('config_revision',''), 'sectors':[(x['id'],x['primary'],x['point']['id'] if x['point'] else None,(x.get('trend_point') or {}).get('period'),(x.get('trend_point') or {}).get('value'),(x.get('trend_point') or {}).get('amount'),[f['side'] for f in x['frames'].values()],{k:evidence_key(k,r) for k,r in x['evidence'].items()}) for x in snap['sectors']],'price_facts':[{k:(p['kind'],p['session_date'],p['value'],p['previous_close'],p.get('session_closed', False)) for k,p in x.get('market_prices',{}).items()} for x in snap['sectors']],'events':[(e['id'],[source['id'] for source in e.get('related_sources',[])]) for e in snap['events']],'news_window_event_ids':snap.get('news_window_event_ids',snap.get('today_event_ids',[])),'research':[(e['id'],e['status']) for e in snap.get('research_sources',[])],'forecast_targets':snap.get('forecast_targets',[])}
+    if references := snap.get('market_references'):
+        signature['market_references'] = [(key, item['kind'], item['session_date'], item['value'], item['previous_close'])
+                                          for key, item in references.items()]
     if signals := snap.get('prediction_markets'):
         signature['prediction_markets']=sorted((item['market_id'],round(item['probability_pct']),
             round(change) if (change := item['change_24h_pp']) is not None else None) for item in signals)
@@ -347,7 +360,7 @@ def model_error_detail(exc):
     return type(exc).__name__
 
 
-def model_call(snap, documents=(), _reference_retry=False, _reference_error=None, _summary_retry=False, _summary_error=None, _attempts=None):
+def model_call(snap, documents=(), _reference_retry=False, _reference_error=None, _summary_retry=False, _summary_error=None, _attempts=None, _sector_text_error=None):
     if _attempts is None:_attempts={'count':0}
     config=runtime.read(); connection=runtime.model(config,'research')
     base=connection['base_url'].rstrip('/')
@@ -357,12 +370,17 @@ def model_call(snap, documents=(), _reference_retry=False, _reference_error=None
     lang=snap.get('lang','zh');body={'rule_version':snap['version'],'sectors':[], 'events':[]}
     en_sectors={'us':'US equities','chips':'US semiconductors','cn':'China equities','hk':'Hong Kong equities','eu':'European equities','jp':'Japan equities','tw':'Taiwan equities','kr':'South Korea equities','rates':'US interest rates','cn_rates':'China rates','cny':'Chinese yuan','gold':'Gold','silver':'Silver','oil':'Oil','crypto':'Cryptocurrency'}
     en_series={'sp500':'S&P 500','nasdaq100':'Nasdaq 100','nasdaq':'Nasdaq Composite','sox':'Philadelphia Semiconductor Index','nqintel':'Nasdaq CTA Artificial Intelligence Index','nqrobo':'Nasdaq CTA AI & Robotics Index','csi300':'CSI 300','sse':'Shanghai Composite','szse':'Shenzhen Component Index','chinext':'ChiNext','hsi_daily':'Hang Seng Index','hstech':'Hang Seng Tech Index','stoxx50':'Euro Stoxx 50','nikkei225':'Nikkei 225','taiwan':'Taiwan Weighted Index','kospi':'KOSPI','real10':'US 10-year real yield','us10':'US 10-year Treasury yield','us2':'US 2-year Treasury yield','cn10':'China 10-year government bond yield','xauusd':'Spot Gold (XAU/USD)','xagusd':'Spot Silver (XAG/USD)','wti_futures':'WTI crude oil futures','brent_futures':'Brent crude oil futures','oilstock':'US commercial crude oil inventories','au_main':'Shanghai gold futures main contract','silver':'Shanghai silver futures main contract','wti':'WTI crude oil','brent':'Brent crude oil','btc':'Bitcoin','eth':'Ethereum','vix':'VIX volatility index','uscpi_mom':'US CPI, seasonally adjusted month-over-month','hy_oas':'US high-yield option-adjusted spread','fed_hike_prob':'Market-implied Fed hike probability','fed_cut_prob':'Market-implied Fed cut probability','usdcny':'USD/CNY','eurusd':'EUR/USD','usdjpy':'USD/JPY','dollar':'Federal Reserve broad US dollar index'}
-    en_focus={'oil':'Use WTI crude oil futures to assess direction. Use Brent crude oil futures and changes in US commercial crude inventories as supporting evidence.'}
+    en_focus={'cn':'Use the CSI 300 for the primary direction. Use the Hang Seng and Hang Seng Tech as supporting evidence for China equities.', 'oil':'Use WTI crude oil futures to assess direction. Use Brent crude oil futures and changes in US commercial crude inventories as supporting evidence.'}
     default_en_focus='Assess this market using its supplied price, rates, and event evidence; state uncertainty.'
     for sector in snap['sectors']:
         focus=en_focus.get(sector['id'],default_en_focus) if lang=='en' else sector['focus']
         evidence={str(row['id']):{'series':key,**{k:row.get(k) for k in ('name','source','value','unit','period','freq','previous','previous_period','amount','published','seen')},'name':en_series.get(key,row['name']) if lang=='en' else row['name']} for key,row in sector['evidence'].items()}
         body['sectors'].append({'id':sector['id'],'name':en_sectors.get(sector['id'],sector['name']) if lang=='en' else sector['name'],'directions':{k:(v['direction'] if lang=='zh' else {'偏强':'bullish','偏弱':'bearish','震荡':'range-bound','收益率上行':'yield higher','收益率下行':'yield lower','实际利率上行':'real yields higher','实际利率下行':'real yields lower','人民币走强':'yuan stronger','人民币走弱':'yuan weaker'}.get(v['direction'],v['direction'])) for k,v in sector['frames'].items()},'focus':focus,'primary_series':sector.get('primary'),'market_prices':sector.get('market_prices',{}),'allowed_refs':sorted(row['id'] for row in sector['evidence'].values()),'data':evidence})
+    reference_names = {'nifty50':'India NIFTY 50 Index', 'vnindex':'Vietnam VN-Index',
+                       'jkse':'Jakarta Composite Index', 'bovespa':'Brazil Ibovespa Index'}
+    if references := snap.get('market_references'):
+        body['market_references'] = {key: {**fact, 'name': reference_names[key] if lang == 'en' else fact['name']}
+                                     for key, fact in references.items()}
     rates=next((sector for sector in snap['sectors'] if sector['id']=='rates'),{'evidence':{}})['evidence']
     body['us_policy_expectations']=[{'type':('rate hike' if key=='fed_hike_prob' else 'rate cut') if lang=='en' else ('加息' if key=='fed_hike_prob' else '降息'),'meeting_date':row.get('published'),'as_of':row['period'],'probability_pct':row['value'],'previous_pct':row.get('previous'),'previous_as_of':row.get('previous_period')} for key in ('fed_hike_prob','fed_cut_prob') if (row:=rates.get(key))]
     china_rates=next((sector for sector in snap['sectors'] if sector['id']=='cn_rates'),{})
@@ -386,6 +404,14 @@ def model_call(snap, documents=(), _reference_retry=False, _reference_error=None
     )
     if runtime.SUMMARY_PROMPT_MARKER not in sys:sys+='\n'+runtime.SUMMARY_PROMPT_MARKER+summary_contract
     total_summary_limit=runtime.EN_MARKET_SUMMARY_LIMIT if lang=='en' else runtime.MARKET_SUMMARY_LIMIT
+    sys += ('\nUse market_references only as optional cross-market context in market_summary. Return sector analysis only for supplied sector IDs. The Hang Seng and Hang Seng Tech are supporting evidence for the China equities sector, whose benchmark is CSI 300.'
+            if lang == 'en' else '\nmarket_references 中的新兴市场行情仅用于综合总结的跨市场参考。只对输入列出的领域 ID 输出分市场研判。中国股市以沪深 300 为方向基准，恒生和恒生科技作为辅助证据。')
+    sector_text_limit = 240 if lang == 'en' else 95
+    sys += (f'\nSector text budget takes precedence over earlier limits for thesis, counter, and action. Each field must be a non-empty string of at most {sector_text_limit} characters. Aim for one sentence per field.'
+            if lang == 'en' else f'\n每个领域的 thesis、counter 和 action 都要输出非空文本，每项最多 {sector_text_limit} 个字符。')
+    if _sector_text_error:
+        sys += ('\nFix the identified sector field and return the complete JSON. Validation: ' if lang == 'en'
+                else '\n请修正指定领域字段并完整输出 JSON。校验信息：') + _sector_text_error
     rates_context=policy_market_summary(snap,'')
     ai_summary_limit=max(0,total_summary_limit-len(rates_context))
     if _reference_error:
@@ -416,14 +442,14 @@ def model_call(snap, documents=(), _reference_retry=False, _reference_error=None
     if lang == 'en':
         sys += """
 Use the market_prices facts in the market summary and each sector narrative:
-- kind=quote is the price at stamp for session_date, relative to the feed previous_close. Use direction (1 up, -1 down, 0 flat) and change_pct as given (2.90 means +2.90%). Null means the move is unknown; do not infer an intraday move from other fields.
+- kind=quote is the price at stamp for session_date, relative to the feed previous_close. Use direction (1 up, -1 down, 0 flat) and change_pct as given (2.90 means +2.90%). Null means the move is unknown; do not infer a move from other fields. If session_closed is true, describe it as a dated post-close quote, never as a live move or an official daily bar.
 - kind=daily_observation and numbered data are dated, published observations. Every daily move you mention must have its observation date in the same sentence. Group moves under one date only when their dates match. Describe dated observations and intraday quotes in separate clauses. If space is short, mention fewer markets.
 - Short and swing directions use 20 and 60 observations. If a quoted move opposes the trend, state the move and the differing trend explicitly. Use raw instrument direction for the quote (e.g. USD/CNY up means yuan weaker).
 """
     else:
         sys += """
 market_prices 中的行情事实和以下规则同时适用于市场总结及各领域论点：
-- kind=quote 是 session_date 对应交易日、截至 stamp 的报价，以上游 previous_close 为基准。直接采用 direction（1 涨、-1 跌、0 持平）和 change_pct（2.90 代表 +2.90%）。null 表示涨跌未知，不从其他字段推断盘中走势。
+- kind=quote 是 session_date 对应交易日、截至 stamp 的报价，以上游 previous_close 为基准。直接采用 direction（1 涨、-1 跌、0 持平）和 change_pct（2.90 代表 +2.90%）。null 表示涨跌未知，不从其他字段推断。session_closed 为 true 时，应写明日期并称为收盘后报价，不得称为实时盘中行情或正式日线。
 - kind=daily_observation 及编号证据 data 是带日期的已发布观察值。提及日线涨跌时，必须在同一句注明观测日期；同一日期的市场可合写。收盘日线和盘中报价分开表述，避免混称为报价或盘中涨跌。篇幅不够时少写几个市场。
 - 短线、波段分别指基于 20、60 期的趋势。提到报价涨跌与趋势相反的市场时，明确写出两者，例如“白银报价上涨，短线及波段趋势仍偏弱”。按品种原始报价方向描述，例如美元兑人民币上涨对应人民币走弱。
 """
@@ -446,7 +472,8 @@ market_prices 中的行情事实和以下规则同时适用于市场总结及各
         if not _summary_retry and _attempts['count']<AI_CALLS_PER_CYCLE:
             log.warning('market summary exceeded its %s-character budget (%s); requesting one concise correction',ai_summary_limit,len(summary))
             return model_call(snap,documents,_reference_retry=_reference_retry,_reference_error=_reference_error,
-                              _summary_retry=True,_summary_error=detail,_attempts=_attempts)
+                              _summary_retry=True,_summary_error=detail,_attempts=_attempts,
+                              _sector_text_error=_sector_text_error)
         summary=fit_market_summary(summary,ai_summary_limit,lang)
         log.warning('market summary shortened to fit (%s; kept %s characters)',detail,len(summary))
     expected={x['id']:{r['id'] for r in x['evidence'].values()} for x in snap['sectors']}
@@ -454,8 +481,15 @@ market_prices 中的行情事实和以下规则同时适用于市场总结及各
     for item in data['sectors']:
         key=item['id']
         if key not in expected or key in output:raise ValueError('unexpected model sector')
-        fields={k:item[k].strip() for k in ('thesis','counter','action')}
-        if any(not c or len(c)>95 for c in fields.values()):raise ValueError('model text invalid')
+        fields = {}
+        for field in ('thesis', 'counter', 'action'):
+            value = item.get(field)
+            if not isinstance(value, str) or not value.strip():
+                raise SectorTextError(f'model text invalid for {key}.{field}: missing or empty string')
+            value = value.strip()
+            if len(value) > sector_text_limit:
+                raise SectorTextError(f'model text invalid for {key}.{field}: {len(value)} characters, limit {sector_text_limit}')
+            fields[field] = value
         refs=item.get('refs')
         refs_are_ints=isinstance(refs,list) and all(type(i)==int for i in refs)
         unsupported=[i for i in refs if type(i)!=int or i not in expected[key]] if isinstance(refs,list) else []
@@ -468,7 +502,8 @@ market_prices 中的行情事实和以下规则同时适用于市场总结及各
             detail=f"{key}: received={store.dumps(received)[:300]}, available={store.dumps(sorted(expected[key]))[:500]}"
             if not _reference_retry and _attempts['count']<AI_CALLS_PER_CYCLE:
                 return model_call(snap,documents,_reference_retry=True,_reference_error=detail,
-                                  _summary_retry=_summary_retry,_summary_error=_summary_error,_attempts=_attempts)
+                                  _summary_retry=_summary_retry,_summary_error=_summary_error,_attempts=_attempts,
+                                  _sector_text_error=_sector_text_error)
             raise ValueError('model references invalid for '+detail)
         if ('news_window_start' in snap or 'news_date' in snap) and 'event_refs' not in item:raise ValueError('model event references missing')
         event_refs=item.get('event_refs',[])
@@ -681,15 +716,19 @@ def analyse(force=False,lang='zh'):
     if enabled:
         attempts={'count':0}
         last_error=None
+        sector_text_error=None
         while attempts['count']<AI_CALLS_PER_CYCLE:
             before=attempts['count']
             try:
-                text=model_call(snap,documents,_attempts=attempts)
+                correction = {'_sector_text_error': sector_text_error} if sector_text_error else {}
+                text=model_call(snap,documents,_attempts=attempts,**correction)
                 mode=status='ai'
                 break
             except (requests.RequestException,ValueError,KeyError,TypeError,AttributeError,IndexError) as exc:
                 if not (isinstance(exc,ValueError) and str(exc)=='AI request retry limit reached') or last_error is None:
                     last_error=exc
+                if isinstance(exc, SectorTextError):
+                    sector_text_error=str(exc)
                 issued=attempts['count']
                 if issued<=before or issued>=AI_CALLS_PER_CYCLE:
                     break

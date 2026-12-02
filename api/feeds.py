@@ -37,6 +37,21 @@ KRAKEN='https://api.kraken.com/0/public/OHLC'
 FED_MPT='https://www.atlantafed.org/research-and-data/data/market-probability-tracker'
 XOOMAR_CALENDAR='https://xoomar.com/api/markets/calendar'
 BEA_CALENDAR='https://www.bea.gov/news/schedule/ics/online-calendar-subscription.ics'
+BOK_PRESS='https://www.bok.or.kr/eng/bbs/E0000634/news.rss?menuNo=400069'
+BOK_WEEKLY='https://www.bok.or.kr/portal/bbs/P0001726/news.rss?menuNo=200039'
+RBA_PRESS='https://www.rba.gov.au/rss/rss-cb-media-releases.xml'
+RBA_COMING_UP='https://www.rba.gov.au/coming-up/index.html'
+HKMA_PRESS='https://api.hkma.gov.hk/public/press-releases'
+CBC_PRESS='https://www.cbc.gov.tw/en/lp-448-2.html'
+BOC_PRESS='https://www.bankofcanada.ca/content_type/press-releases/feed/'
+BOC_CALENDAR='https://www.bankofcanada.ca/core-functions/monetary-policy/key-interest-rate/'
+BOJ_CALENDAR='https://www.boj.or.jp/en/about/calendar/'
+RBI_PRESS='https://rbi.org.in/pressreleases_rss.xml'
+SEOUL=ZoneInfo('Asia/Seoul')
+TOKYO=ZoneInfo('Asia/Tokyo')
+SYDNEY=ZoneInfo('Australia/Sydney')
+TORONTO=ZoneInfo('America/Toronto')
+INDIA=ZoneInfo('Asia/Kolkata')
 
 def get(url,**kw):
     headers={'User-Agent':'Finboard/1.0 (personal market research)'};headers.update(kw.pop('headers',{}))
@@ -95,6 +110,77 @@ def quote_stamp(stamp):
     return stamp.astimezone(UTC).isoformat(timespec='seconds')
 
 
+VNDIRECT_HISTORY = 'https://dchart-api.vndirect.com.vn/dchart/history'
+EASTMONEY_QUOTE = 'https://push2.eastmoney.com/api/qt/stock/get'
+
+
+def vietnam_history():
+    now = dt.datetime.now(UTC)
+    data = get(VNDIRECT_HISTORY, params={'symbol':'VNINDEX','resolution':'D',
+               'from':int((now-dt.timedelta(days=365)).timestamp()),'to':int(now.timestamp())},
+               headers={'User-Agent':'Mozilla/5.0','Referer':'https://dstock.vndirect.com.vn/'}).json()
+    stamps, closes = data.get('t', []), data.get('c', [])
+    if data.get('s') != 'ok' or len(stamps) != len(closes):
+        raise ValueError('Invalid VNDIRECT VN-Index history')
+    local = now.astimezone(ZoneInfo('Asia/Ho_Chi_Minh'))
+    last_closed = local.date() - dt.timedelta(days=local.hour < 15)
+    rows = {}
+    for stamp, value in zip(stamps, closes):
+        day = dt.datetime.fromtimestamp(stamp, UTC).astimezone(local.tzinfo).date()
+        if day <= last_closed and value is not None:
+            rows[day] = obs('vnindex', day, positive_price(value), VNDIRECT_HISTORY)
+    if len(rows) < 61:
+        raise ValueError('VN-Index history incomplete')
+    return [rows[day] for day in sorted(rows)], []
+
+
+def with_index_quote_fallback(primary, fallback, market):
+    now = dt.datetime.now(UTC)
+    mark = clock(market, now)
+    quote = None
+    try:
+        quote = primary()
+    except (requests.RequestException, ValueError, TypeError, KeyError, IndexError):
+        pass
+    if quote and (mark['state'] != '交易中' or now - dt.datetime.fromisoformat(quote[3]) <= dt.timedelta(minutes=15)):
+        return quote
+    candidate = fallback()
+    if quote and candidate[3] <= quote[3]:
+        return quote
+    return candidate
+
+
+def eastmoney_index_quote(key):
+    symbol, label = SINA_CHINA_INDEXES[key]
+    code = symbol[2:]
+    market = '1' if symbol.startswith('sh') else '0'
+    data = get(EASTMONEY_QUOTE, params={'secid':f'{market}.{code}',
+               'fields':'f43,f48,f57,f58,f59,f60,f86'},
+               headers={'User-Agent':'Mozilla/5.0','Referer':'https://quote.eastmoney.com/'}).json()
+    item = data.get('data') or {}
+    if data.get('rc') != 0 or item.get('f57') != code or item.get('f58') != label:
+        raise ValueError('Unexpected Eastmoney index instrument')
+    digits = item['f59']
+    if type(digits) is not int or not 0 <= digits <= 4:
+        raise ValueError('Invalid Eastmoney index precision')
+    stamp = dt.datetime.fromtimestamp(int(item['f86']), UTC)
+    scale = 10 ** digits
+    previous = quote_baseline(item.get('f60'))
+    return (key, positive_price(item['f43']) / scale, previous / scale if previous else None,
+            quote_stamp(stamp), stamp.astimezone(CN).date().isoformat(), '东方财富',
+            f'https://quote.eastmoney.com/zs{code}.html', quote_baseline(item.get('f48')))
+
+
+def china_index_quote(key):
+    if SINA_CHINA_INDEXES[key][0].startswith('rt_hk'):
+        return sina_index_quote(key)
+    return with_index_quote_fallback(lambda: sina_index_quote(key), lambda: eastmoney_index_quote(key), 'XSHG')
+
+
+def taiwan_index_quote():
+    return with_index_quote_fallback(taiwan_quote, lambda: yahoo_quote('taiwan'), 'XTAI')
+
+
 def kospi_quote():
     url = 'https://m.stock.naver.com/api/index/KOSPI/basic'
     data = get(url, headers={'User-Agent': 'Mozilla/5.0', 'Referer': 'https://m.stock.naver.com/'}).json()
@@ -135,7 +221,8 @@ class YahooQuoteError(ValueError):
 
 def yahoo_quote_row(key, meta):
     symbol, instrument_type = YAHOO_QUOTE_CODES[key]
-    if meta.get('symbol') != symbol or meta.get('instrumentType') != instrument_type:
+    symbols = (symbol, 'USDJPY=X') if key == 'usdjpy' else (symbol,)
+    if meta.get('symbol') not in symbols or meta.get('instrumentType') != instrument_type:
         raise YahooQuoteError('Yahoo quote instrument mismatch')
     expected_currency = {'eurusd':'USD','usdcny':'CNY','usdjpy':'JPY'}.get(key)
     if expected_currency and meta.get('currency') not in (None, expected_currency):
@@ -362,10 +449,21 @@ def shfe_silver():
     if len(rows)<61:raise ValueError('SHFE silver history incomplete')
     return sorted(rows,key=lambda row:row[1]),[]
 
+def completed_kraken_bars(payload, interval, when=None):
+    if payload.get('error'):
+        raise ValueError('Kraken response error')
+    bars=next(v for k,v in payload['result'].items() if k!='last')
+    # Kraken always includes the current, uncommitted candle as its last row.
+    completed=bars[:-1]
+    if when is None:
+        return completed
+    cutoff=when.timestamp()-interval*60
+    return [bar for bar in completed if bar[0]<=cutoff]
+
+
 def kraken(key,interval):
     r=get(KRAKEN,params={'pair':'XBTUSD' if key=='btc' else 'ETHUSD','interval':interval}); j=r.json()
-    if j['error']:raise ValueError('Kraken response error')
-    bars=next(v for k,v in j['result'].items() if k!='last')[:-1]
+    bars=completed_kraken_bars(j,interval)
     rows=[]
     for b in bars[-120:]:
         t=dt.datetime.fromtimestamp(b[0],UTC); period=t.date() if interval==1440 else (t+dt.timedelta(minutes=5)).isoformat(timespec='seconds')
@@ -832,6 +930,206 @@ def boj_news():
     return official_rss(BOJ_NEWS,'日本银行','日本政策与经济',(
         'monetary','outlook','price','economic','financial','market','rate','government bond','inflation','business conditions','minutes','statement','report','gdp',
     ))
+
+
+
+def _official_items(root, source, topic, keywords, *, timezone=None, date_field='pubDate'):
+    items=[]
+    for entry in root.iter():
+        if tag(entry)!='item':continue
+        fields={tag(child):child.text for child in entry}
+        title=(fields.get('title') or '').strip();link=(fields.get('link') or '').strip()
+        raw=fields.get(date_field) or fields.get('pubDate') or fields.get('date')
+        if not title or not link or not raw or not any(word in title.casefold() for word in keywords):continue
+        try:
+            stamp=email.utils.parsedate_to_datetime(raw) if date_field=='pubDate' and ',' in raw else dt.datetime.fromisoformat(raw.replace('Z','+00:00'))
+            if stamp.tzinfo is None:stamp=stamp.replace(tzinfo=timezone or UTC)
+            stamp=stamp.astimezone(UTC).isoformat()
+            items.append(event(title,stamp,source,link,topic=topic))
+        except (ValueError,TypeError,OverflowError):continue
+    if not items:raise ValueError(f'{source} feed contained no relevant announcements')
+    return items
+
+
+def bok_news():
+    return [],_official_items(ET.fromstring(get(BOK_PRESS).content),'韩国央行','韩国政策与经济',
+        ('monetary','rate','inflation','economic outlook','financial stability','gdp','market','foreign exchange','bank of korea'))
+
+
+def rba_news():
+    return [],_official_items(ET.fromstring(get(RBA_PRESS).content),'澳大利亚储备银行','澳大利亚政策与经济',
+        ('monetary','cash rate','inflation','economic','financial stability','market operations','financial conditions','payment','cash distribution','financial system','framework')),
+
+
+def hkma_news():
+    payload=get(HKMA_PRESS,params={'lang':'en','offset':0}).json()
+    records=payload.get('result',{}).get('records')
+    if payload.get('header',{}).get('success') is not True or not isinstance(records,list):raise ValueError('HKMA press-release API response invalid')
+    items=[];keywords=('monetary','exchange fund','banking','financial','market','interest rate','economy','macro','property','liquidity','currency','capital','bond','credit')
+    for row in records:
+        title=row.get('title');url=row.get('link');day=row.get('date')
+        if not isinstance(title,str) or not isinstance(url,str) or not isinstance(day,str) or not any(word in title.casefold() for word in keywords):continue
+        try:stamp=dt.date.fromisoformat(day).isoformat()
+        except ValueError:continue
+        items.append(event(title,stamp,'香港金融管理局',url,topic='香港金融与市场'))
+    if not items:raise ValueError('HKMA feed contained no relevant releases')
+    return [],items
+
+
+def cbc_news():
+    url=CBC_PRESS;soup=BeautifulSoup(get(url).content,'html.parser');items=[]
+    keywords=re.compile(r'bank|monetary|interest|inflation|financial|market|foreign exchange|reserve|credit|bond|payment|economic|GDP|investment|liquidity|trade',re.I)
+    for link in soup.select('a[href]'):
+        href=urljoin(url,link.get('href',''));title=link.get_text(' ',strip=True)
+        if not title or not keywords.search(title) or not re.search(r'/en/cp-448-\d+-',href):continue
+        context=link.parent.parent.get_text(' ',strip=True) if link.parent and link.parent.parent else link.parent.get_text(' ',strip=True)
+        match=re.search(r'\b(20\d{2}-\d{2}-\d{2})\b',context)
+        if not match:continue
+        items.append(event(title,match.group(1),'台湾中央银行',href,topic='台湾经济与金融'))
+    unique={item[3]:item for item in items}
+    if not unique:raise ValueError('Taiwan CBC press-release list was not parsed')
+    return [],list(unique.values())
+
+
+def boc_news():
+    return [],_official_items(ET.fromstring(get(BOC_PRESS).content),'加拿大央行','加拿大政策与经济',
+        ('monetary policy','interest rate','inflation','financial stability','financial system','economic','gdp','bank rate','market'))
+
+
+def rbi_news():
+    return [],_official_items(ET.fromstring(get(RBI_PRESS).content),'印度储备银行','印度政策与经济',
+        ('monetary policy','repo','inflation','interest rate','government securities','foreign exchange','liquidity','banking','financial stability','financial market','gdp','credit','reserve money'),timezone=INDIA)
+
+
+def parse_boc_calendar(content,today=None):
+    soup=BeautifulSoup(content,'html.parser');today=today or dt.datetime.now(TORONTO).date();end=today+dt.timedelta(days=190);items=[]
+    for table in soup.select('table'):
+        caption=table.find('caption');heading=(caption.get_text(' ',strip=True) if caption else table.get_text(' ',strip=True)[:100])
+        year_match=re.search(r'20\d{2}',heading)
+        if not year_match:continue
+        year=int(year_match.group())
+        for row in table.select('tbody tr'):
+            cells=row.find_all(['td','th'])
+            if len(cells)<2:continue
+            date_text=cells[0].get_text(' ',strip=True);title=cells[1].get_text(' ',strip=True)
+            try:day=dt.datetime.strptime(f'{date_text} {year}','%B %d %Y').date()
+            except ValueError:continue
+            if today<=day<=end and re.search(r'interest rate announcement|monetary policy report',title,re.I):
+                items.append(event(f'Bank of Canada · {title}',day.isoformat(),'加拿大央行',BOC_CALENDAR,'calendar','加拿大政策'))
+    if not items:raise ValueError('Bank of Canada schedule was not parsed')
+    return items
+
+
+def boc_calendar():
+    return [],parse_boc_calendar(get(BOC_CALENDAR).content)
+
+
+def parse_rba_calendar(content,today=None):
+    soup=BeautifulSoup(content,'html.parser');today=today or dt.datetime.now(SYDNEY).date();end=today+dt.timedelta(days=190);items=[]
+    relevant=re.compile(r'monetary policy|cash rate|inflation|consumer price|financial stability|financial conditions|statement on monetary policy|national accounts|labour force|employment|retail trade|business conditions|gdp',re.I)
+    for article in soup.select('article.item'):
+        heading=article.select_one('[itemprop=headline]') or article.select_one('h4');description=article.select_one('.description')
+        if not heading:continue
+        title=' · '.join(x.get_text(' ',strip=True) for x in (heading,description) if x and x.get_text(' ',strip=True))
+        if not relevant.search(title):continue
+        time_node=article.select_one('time[datetime]')
+        if not time_node:continue
+        raw=time_node.get('datetime','')
+        try:
+            stamp=dt.datetime.fromisoformat(raw.replace('Z','+00:00'))
+            day=stamp.date() if stamp.tzinfo else stamp.date()
+        except ValueError:continue
+        if not today<=day<=end:continue
+        items.append(event(title,stamp.isoformat() if stamp.tzinfo else day.isoformat(),'澳大利亚储备银行',RBA_COMING_UP,'calendar','澳大利亚政策'))
+    if not items:raise ValueError('RBA upcoming release schedule was not parsed')
+    return items
+
+
+def rba_calendar():
+    return [],parse_rba_calendar(get(RBA_COMING_UP).content)
+
+
+def parse_boj_calendar(content, today=None):
+    soup=BeautifulSoup(content,'html.parser');today=today or dt.datetime.now(TOKYO).date();end=today+dt.timedelta(days=40);items=[]
+    table=next((node for node in soup.select('table') if 'Release Schedule' in node.get_text(' ',strip=True)),None)
+    if not table:raise ValueError('BOJ release schedule table missing')
+    schedule_year=today.year;previous=None;current=None
+    relevant=re.compile(r'monetary policy|consumer price|core CPI|corporate goods price|tankan|GDP|gross domestic|industrial production|employment|trade statistics|money stock|monetary base|interest rates on loans|flow of funds|machinery orders|economic|balance of payments|wages|household spending|retail sales',re.I)
+    for row in table.select('tr'):
+        cells=row.find_all(['td','th'])
+        if len(cells)<3:continue
+        date_text=cells[0].get_text(' ',strip=True).replace('Sept.','Sep.')
+        title=cells[2].get_text(' ',strip=True)
+        if not title:continue
+        explicit=re.fullmatch(r'([A-Za-z]{3,9})\.?\s+(\d{1,2})',date_text)
+        numeric=re.fullmatch(r'(\d{1,2})',date_text)
+        if explicit:
+            try:month=dt.datetime.strptime(explicit.group(1)[:3],'%b').month
+            except ValueError:continue
+            day_number=int(explicit.group(2))
+            try:candidate=dt.date(schedule_year,month,day_number)
+            except ValueError:continue
+            if candidate < today-dt.timedelta(days=40) or (previous and candidate < previous and previous.month>=11 and month<=2):
+                schedule_year+=1
+                try:candidate=dt.date(schedule_year,month,day_number)
+                except ValueError:continue
+            current=candidate
+        elif numeric and current:
+            day_number=int(numeric.group(1))
+            try:current=dt.date(schedule_year,current.month,day_number)
+            except ValueError:continue
+        else:continue
+        previous=current
+        if relevant.search(title) and today<=current<=end:
+            items.append(event(title,current.isoformat(),'日本银行',BOJ_CALENDAR,'calendar','日本政策与经济'))
+    if not items:raise ValueError('BOJ release schedule has no upcoming macro releases')
+    return items
+
+def boj_calendar():
+    return [],parse_boj_calendar(get(BOJ_CALENDAR).content)
+
+
+def parse_bok_weekly_calendar(content, today=None):
+    root=ET.fromstring(content);entry=next((node for node in root.iter() if tag(node)=='item'),None)
+    if entry is None:raise ValueError('BOK weekly release schedule feed is empty')
+    fields={tag(child):child.text for child in entry};link=fields.get('link');title=(fields.get('title') or '').strip()
+    if not link or not title:raise ValueError('BOK weekly release schedule entry incomplete')
+    page=BeautifulSoup(get(link).content,'html.parser')
+    pdf=next((urljoin(link,a.get('href','')) for a in page.select('a[href]') if '.pdf' in a.get('href','').lower()),None)
+    if not pdf:raise ValueError('BOK weekly schedule PDF not found')
+    response=get(pdf)
+    if len(response.content)>8_000_000:raise ValueError('BOK weekly schedule PDF exceeds size limit')
+    try:process=subprocess.run(['pdftotext','-layout','-','-'],input=response.content,capture_output=True,timeout=15,check=True)
+    except (OSError,subprocess.SubprocessError) as exc:raise ValueError(f'BOK schedule PDF text extraction failed: {type(exc).__name__}') from exc
+    return parse_bok_calendar_text(process.stdout.decode('utf-8','replace'),pdf,today)
+
+
+def parse_bok_calendar_text(text, url, today=None):
+    today=today or dt.datetime.now(SEOUL).date();end=today+dt.timedelta(days=10);items=[]
+    date_pattern=re.compile(r'^\s*(\d{1,2})\.(\d{1,2})\([월화수목금토일]\)\s+\d{1,2}\.\d{1,2}\([월화수목금토일]\)\s+\d{1,2}\.\d{1,2}\([월화수목금토일]\)\s+(.+?)\s*$')
+    relevant=re.compile(r'경제|금리|물가|환율|외환|통화|금융|GDP|성장|소비|생산|수출|수입|고용|투자|채권|은행|시장|자금',re.I)
+    previous=None;year=today.year
+    for line in text.splitlines():
+        match=date_pattern.match(line)
+        if not match:continue
+        month,day=int(match.group(1)),int(match.group(2));headline=match.group(3).strip()
+        if not relevant.search(headline):continue
+        try:scheduled=dt.date(year,month,day)
+        except ValueError:continue
+        # The PDF includes dates from neighboring weeks. Only roll over when
+        # the schedule actually crosses New Year, not just because November is past.
+        if scheduled < today-dt.timedelta(days=40) or (previous and scheduled < previous and previous.month>=11 and month<=2):
+            year+=1
+            try:scheduled=dt.date(year,month,day)
+            except ValueError:continue
+        previous=scheduled
+        if today<=scheduled<=end:
+            items.append(event(headline,scheduled.isoformat(),'韩国央行',url,'calendar','韩国政策与经济'))
+    if not items:raise ValueError('BOK weekly release schedule contained no upcoming relevant releases')
+    return items
+
+def bok_calendar():
+    return [],parse_bok_weekly_calendar(get(BOK_WEEKLY).content)
 
 
 def fed_calendar():

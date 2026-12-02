@@ -103,6 +103,8 @@ def read(db=None):
         if 'tickers' in config:
             from .catalog import LEGACY_REPLACEMENTS
             config['tickers']=list(dict.fromkeys(LEGACY_REPLACEMENTS.get(key,key) for key in config['tickers']))
+        for item in config.get('custom_sources', []):
+            item['sectors'] = list(dict.fromkeys('cn' if key == 'hk' else key for key in item.get('sectors', [])))
         return config
     except sqlite3.OperationalError as error:
         if 'no such table' in str(error):return {}
@@ -110,6 +112,20 @@ def read(db=None):
 
 def write(db, config):
     store.set_setting(db,'admin_config',store.dumps(config))
+
+def ensure_emerging_market_cards(db):
+    from .catalog import EMERGING_MARKET_REFERENCES
+
+    setting = 'emerging_market_cards_added'
+    if store.setting(db, setting, None):
+        return
+    config = read(db)
+    selected = config.get('market_cards', {}).get('全球股市')
+    if selected:
+        selected.extend(key for key in EMERGING_MARKET_REFERENCES if key not in selected)
+        write(db, config)
+    store.set_setting(db, setting, '1')
+
 
 def ensure_prompts(db):
     config=read(db)

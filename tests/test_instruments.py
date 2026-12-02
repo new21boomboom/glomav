@@ -22,6 +22,34 @@ class InstrumentsTest(unittest.TestCase):
         self.assertEqual(next(s for s in SECTORS if s.key=='gold').primary,('xauusd',))
         self.assertEqual(next(s for s in SECTORS if s.key=='silver').primary,('xagusd',))
 
+    def test_new_markets_extend_layout_and_hong_kong_is_china_evidence(self):
+        from api.catalog import EMERGING_MARKET_REFERENCES, default_market_cards
+        from api.engine import snapshot
+        from api.worker import tasks
+        from api.source_inventory import inventory
+
+        self.assertTrue(set(EMERGING_MARKET_REFERENCES) <= set(default_market_cards(registry(config={}))['全球股市']))
+        for key in EMERGING_MARKET_REFERENCES:
+            for task_key in ('index_'+key, 'quote_'+key):
+                self.assertIn(task_key, {task.key for task in tasks({})})
+                self.assertEqual(inventory(task_key, {}).series, (key,))
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {'FINBOARD_DB':folder+'/board.sqlite'}):
+            store.init()
+            when = dt.datetime(2026, 12, 2, 4, 25, tzinfo=store.UTC)
+            with store.session() as db:
+                runtime.write(db, {'market_cards':{'全球股市':['kospi']}})
+                runtime.ensure_emerging_market_cards(db)
+                self.assertEqual(runtime.read(db)['market_cards']['全球股市'], ['kospi', *EMERGING_MARKET_REFERENCES])
+                for key in (*EMERGING_MARKET_REFERENCES, 'hsi_daily', 'hstech'):
+                    store.put(db, key, '2026-12-01', 100, 'https://example.com/index')
+                for lang in ('zh', 'en'):
+                    snap = snapshot(db, lang, when=when)
+                    sectors = {s['id']:s for s in snap['sectors']}
+                    self.assertFalse({'hk', *EMERGING_MARKET_REFERENCES} & sectors.keys())
+                    self.assertEqual(sectors['cn']['primary'], 'csi300')
+                    self.assertTrue({'hsi_daily', 'hstech'} <= sectors['cn']['evidence'].keys())
+                    self.assertEqual(set(snap['market_references']), set(EMERGING_MARKET_REFERENCES))
+
     def test_saved_tickers_migrate_without_mixing_histories(self):
         with tempfile.TemporaryDirectory() as folder,patch.dict(os.environ,{'FINBOARD_DB':folder+'/board.sqlite'}):
             store.init()

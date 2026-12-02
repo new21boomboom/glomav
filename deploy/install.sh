@@ -26,7 +26,7 @@ site=/etc/nginx/sites-enabled/codex-homepage
 default_site=/etc/nginx/sites-enabled/default
 
 missing=()
-for package in git python3 python3-venv nginx sqlite3 curl; do
+for package in git python3 python3-venv nginx sqlite3 curl poppler-utils; do
   if ! dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -qx 'install ok installed'; then missing+=("$package"); fi
 done
 if ((${#missing[@]})); then

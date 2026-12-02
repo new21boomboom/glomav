@@ -6,7 +6,7 @@ import urllib3
 from . import runtime, store
 from .catalog import MARKET_GROUP_ORDER, Series
 
-SECTOR_IDS=('us','chips','cn','hk','eu','jp','tw','kr','rates','cn_rates','cny','gold','silver','oil','crypto')
+SECTOR_IDS=('us','chips','cn','eu','jp','tw','kr','rates','cn_rates','cny','gold','silver','oil','crypto')
 
 def endpoint(url):
     p=urlsplit(url)

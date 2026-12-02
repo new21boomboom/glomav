@@ -35,6 +35,7 @@ def init():
         if not db.execute('SELECT 1 FROM admin_account WHERE id=1').fetchone():
             db.execute('INSERT OR IGNORE INTO admin_account VALUES(1,?,?)',('admin',password_hash('admin123')))
         runtime.ensure_prompts(db)
+        runtime.ensure_emerging_market_cards(db)
     runtime.cipher()
 
 def same_origin(request):

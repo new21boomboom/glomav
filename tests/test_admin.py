@@ -113,6 +113,34 @@ class AdminTests(unittest.TestCase):
     def source(self,**kwargs):
         return {'name':'自定义测试指标','url':'https://quotes.example/history','records_path':'data','date_path':'date','value_path':'close','group':'美国股市','unit':'点','freq':'日线','interval':60,'date_format':'iso','params':{},'auth_type':'none','auth_name':'','enabled':True,'sectors':['us'],'fresh_days':6,**kwargs}
 
+    def test_new_official_and_calendar_sources_enter_bilingual_translation_queue(self):
+        now=dt.datetime.now(store.UTC)
+        with store.session() as db:
+            for fingerprint,title,source,kind in (
+                ('bok-official','Bank of Korea monetary policy release','韩国央行','official'),
+                ('bok-calendar','Bank of Korea release schedule','韩国央行','calendar'),
+            ):
+                stamp=(now+dt.timedelta(days=1)).isoformat()
+                db.execute('INSERT INTO events(fingerprint,title,stamp,source,url,kind,topic,seen) VALUES(?,?,?,?,?,?,?,?)',
+                           (fingerprint,title,stamp,source,'https://example.com/'+fingerprint,kind,'韩国政策与经济',now.isoformat()))
+
+        seen=[]
+        def translate(rows,lang,issues=None):
+            seen.append((lang,{row['title'] for row in rows}))
+            field='title_en' if lang=='en' else 'title_zh'
+            return {row['id']:('Bank of Korea release' if lang=='en' else '韩国央行发布') for row in rows}
+
+        with patch.object(engine,'model_enabled',return_value=True),patch.object(engine,'translate_event_titles',side_effect=translate):
+            result=worker.translate_events(force=True)
+        expected={'Bank of Korea monetary policy release','Bank of Korea release schedule'}
+        self.assertEqual(result['zh']['status'],'success')
+        self.assertEqual(result['en']['status'],'success')
+        self.assertEqual(seen,[('zh',expected),('en',expected)])
+        with store.session() as db:
+            rows=db.execute("SELECT kind,title_zh,title_en FROM events WHERE fingerprint LIKE 'bok-%' ORDER BY kind").fetchall()
+        self.assertEqual([(row['kind'],row['title_zh'],row['title_en']) for row in rows],
+                         [('calendar','韩国央行发布','Bank of Korea release'),('official','韩国央行发布','Bank of Korea release')])
+
     def test_overview_includes_upcoming_calendar_within_seven_days(self):
         from api.timing import CN
         today=dt.datetime.now(CN).date()

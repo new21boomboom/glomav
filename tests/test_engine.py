@@ -18,6 +18,30 @@ class RuleTests(unittest.TestCase):
             engine.analyse_both(force=True)
         self.assertEqual([call.args for call in run.call_args_list],[(True,'zh'),(True,'en')])
 
+    def test_boj_calendar_crosses_year_only_after_the_last_month(self):
+        import datetime as dt
+        from api import feeds
+
+        html = '''<table><caption>Release Schedule</caption>
+        <tr><th>Date</th><th>Time</th><th>Release</th></tr>
+        <tr><td>Nov. 30</td><td>8:50</td><td>Monetary Base</td></tr>
+        <tr><td>Dec. 10</td><td>8:50</td><td>Corporate Goods Price Index</td></tr>
+        <tr><td>Jan. 5</td><td>8:50</td><td>Consumer Price Index</td></tr>
+        </table>'''
+        items = feeds.parse_boj_calendar(html, dt.date(2026, 12, 2))
+        self.assertEqual([row[1] for row in items], ['2026-12-10', '2027-01-05'])
+
+    def test_bok_weekly_calendar_assigns_january_dates_to_next_year(self):
+        import datetime as dt
+        from api import feeds
+
+        text = '''12.30(수) 12.29(화) 12.28(월) 금융시장 동향
+1.5(화) 1.4(월) 1.3(일) 경제전망 자료
+'''
+        items = feeds.parse_bok_calendar_text(text, 'https://www.bok.or.kr/schedule.pdf', dt.date(2026, 12, 30))
+        self.assertEqual([row[1] for row in items], ['2026-12-30', '2027-01-05'])
+        self.assertTrue(all(row[4] == 'calendar' for row in items))
+
     def values(self, sequence):
         return [{'value': value, 'amount': 2_000_000_000 if value > 0 else None} for value in sequence]
 
@@ -536,6 +560,39 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(sent['sectors'][0]['allowed_refs'], [23])
         system = request.call_args.kwargs['json']['messages'][0]['content']
         self.assertIn('same sector item’s allowed_refs array', system)
+
+    def test_english_sector_fields_accept_complete_sentences_and_report_overflow(self):
+        import json
+        from unittest.mock import Mock, patch
+        from api.engine import SectorTextError, model_call
+
+        snapshot = {'version': RULE_VERSION, 'lang': 'en', 'events': [], 'sectors': [{
+            'id': 'cn', 'name': 'China equities', 'focus': 'Assess the supplied evidence.',
+            'frames': {'short': {'direction': 'range'}, 'swing': {'direction': 'range'}},
+            'evidence': {},
+        }]}
+        sentence = ('Wait for the CSI 300 to regain its previous close and for the Hang Seng Tech Index '
+                    'to strengthen before adding equity exposure.')
+        field = {'id': 'cn', 'thesis': 'CSI 300 is range-bound.', 'counter': 'Breadth is mixed.',
+                 'action': sentence, 'refs': []}
+        answer = {'market_summary': 'Equities await confirmation.', 'sectors': [field]}
+        response = Mock(ok=True, is_redirect=False)
+        response.json.side_effect = lambda: {'choices': [{'message': {'content': json.dumps(answer)}}]}
+        config = {'enabled': True, 'base_url': 'https://model.example/v1', 'api_key': 'mock', 'model': 'mock'}
+        with patch('api.engine.runtime.read', return_value={}), patch('api.engine.runtime.model', return_value=config), \
+             patch('api.engine.requests.post', return_value=response) as request:
+            self.assertGreater(len(sentence), 95)
+            self.assertEqual(model_call(snapshot)['cn']['action'], sentence)
+            field['action'] = 'a' * 241
+            with self.assertRaisesRegex(SectorTextError, r'cn\.action: 241 characters, limit 240') as error:
+                model_call(snapshot)
+            field['action'] = sentence
+            model_call(snapshot, _sector_text_error=str(error.exception))
+            prompt = request.call_args.kwargs['json']['messages'][0]['content']
+            self.assertIn('cn.action: 241 characters', prompt)
+            field['action'] = None
+            with self.assertRaisesRegex(SectorTextError, r'cn\.action: missing or empty string'):
+                model_call(snapshot)
 
     def test_ai_accepts_more_than_twelve_valid_market_evidence_references(self):
         import json

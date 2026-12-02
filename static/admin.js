@@ -275,6 +275,14 @@ Object.assign(auditStatus, {
   probe_access_denied:['巡检探测受限','Audit probe blocked'], cpi_official_unavailable:['官方基期缺值，待下一期','Official comparison base missing'],
   cpi_comparison_missing:['未计算出涨幅，需核对数据','Change unavailable, check the underlying series'],
   cpi_release_overdue:['发布后尚未更新','Observation missing after scheduled release'],
+  awaiting_publication:['等待收盘数据发布','Awaiting end-of-day publication'], awaiting_collection:['等待下一次采集','Awaiting next collection'],
+  no_listed_release:['已配置日历未列出日程','No entries in configured calendars'], Global:['全球／跨市场','Global / cross-market'],
+  sample_date_unknown:['接口可访问，观测日期待核实','Accessible; observation date unverified'],
+  readme_html_checked:['已读取公开 README','Public README checked'], readme_checked:['已读取 README','README checked'],
+  readme_cached:['复用已核验文档','Reused verified documentation'],
+  data_access:['取数线索','Data access lead'], reference:['参考资料','Reference material'],
+  requires_endpoint_verification:['接口待核验','Endpoint verification pending'], already_in_production:['已接入生产','In production'],
+  year_on_year:['同比','Year over year'], month_on_month:['环比','Month over month'],
   publisher:['发布机构','Publisher'], headline:['标题提及','Headline mention'], topic:['采集主题','Feed topic'],
   Unclassified:['地区未归类','Unclassified region'], US:['美国','United States'], CN:['中国大陆','Mainland China'],
   Europe:['欧洲','Europe'], Japan:['日本','Japan'], Korea:['韩国','South Korea'], Taiwan:['台湾','Taiwan'], 'Hong Kong':['香港','Hong Kong'],
@@ -287,7 +295,7 @@ function auditLink(url,label){
   return safe?'<a href="'+esc(url)+'" target="_blank" rel="noopener noreferrer">'+esc(label)+'</a>':esc(label);
 }
 function auditList(items){return items.length?'<ul class="audit-list">'+items.map(item=>'<li>'+item+'</li>').join('')+'</ul>':'<p class="muted">'+auditText('暂无记录。','No items.')+'</p>';}
-function auditDate(value){return /^\d{4}-\d{2}(?:-\d{2})?$/.test(value||'')?value:date(value);}
+function auditDate(value){return /^\d{4}(?:-\d{2}(?:-\d{2})?)?$/.test(value||'')?value:date(value);}
 function auditSample(item){
   const regions=Object.entries(item.region_basis||{}).map(([region,basis])=>auditLabel(region)+' ('+auditLabel(basis)+')').join('、');
   const copies=(item.providers||[]).map(provider=>auditLink(provider.url,provider.source)).join(' · ');
@@ -322,12 +330,18 @@ function auditEvents(result){
     '<p class="muted">'+auditText('新闻统计过去 7 天，日历统计未来 7 天。统计时点','News covers the past 7 days and calendars the next 7 days. As of')+' '+esc(auditDate(result.event_as_of))+'</p>'+metrics+
     '<details><summary>'+auditText('按发布者与主题查看原始记录数','Raw counts by publisher and topic')+'</summary>'+auditList(counts)+'</details></details>'+
     '<details><summary>'+auditText('地区覆盖与复核样例','Regional coverage and evidence samples')+'</summary>'+
+    (result.coverage_scope?'<p class="muted">'+auditText('此处统计官方公告、媒体新闻和发布日程。宏观数值系列的覆盖由采集器清单评估。','This section counts official announcements, media articles and release schedules. The collector inventory tracks numeric macro series.')+'</p>':'')+
     '<p class="muted">'+auditText('一条新闻可涉及多个地区。标题与主题归类供复核，日历覆盖依据已配置机构的发布日程。','An article can mention multiple regions. Review headline and topic classifications against the samples. Calendar coverage uses configured agencies’ schedules.')+'</p>'+coverage+'</details>';
 }
 function auditCollector(item,label){
   const issues=(item.issues||[]).map(issue=>{
-    return esc(label(issue.series))+' '+esc(auditLabel(issue.issue))+(issue.period?' '+esc(auditDate(issue.period)):'')+
-      (issue.baseline?' · '+auditText('缺少基期','Missing base period')+' '+esc(issue.baseline):'');
+    const quote=issue.current_quote;
+    return esc(label(issue.series))+(issue.change_basis?' · '+esc(auditLabel(issue.change_basis)):'')+' · '+esc(auditLabel(issue.issue))+(issue.period?' '+esc(auditDate(issue.period)):'')+
+      (issue.baseline?' · '+auditText('缺少基期','Missing base period')+' '+esc(issue.baseline):'')+
+      (issue.parent_period?' · '+auditText('原始指数观测期','Underlying index period')+' '+esc(auditDate(issue.parent_period)):'')+
+      (issue.retry_after?' · '+auditText('下一复核时点','Recheck after')+' '+esc(auditDate(issue.retry_after)):'')+
+      (quote?' · '+auditText('日线之后的报价','Quote after last daily observation')+' '+esc(auditDate(quote.stamp))+
+        (quote.source?' · '+esc(quote.source):''):'');
   });
   const quotes=(item.quote_states||[]).map(quote=>esc(label(quote.series))+' · '+esc(auditLabel(quote.issue))+
     ' · '+auditText('报价','Quote time')+' '+esc(auditDate(quote.stamp))+
@@ -339,17 +353,28 @@ function auditCollector(item,label){
     (item.provider?' · '+auditText('本轮取数','Fetched using')+' '+esc(item.provider):'')+
     [...issues,...quotes,...observations].map(line=>'<small class="row-note">'+line+'</small>').join('');
 }
+function auditRunStatus(run){
+  const label=auditLabel(run.status),warnings=run.result?.verification_warnings?.length||0;
+  if(run.status!=='success'||!warnings)return label;
+  return label+' · '+auditText(`${warnings} 条核验告警`,`${warnings} verification ${warnings===1?'warning':'warnings'}`);
+}
 function auditReport(run){
   if(!run)return '';
-  const result=run.result||{},sources=(result.sources||[]).filter(s=>s.enabled&&(s.issues.length||s.error||s.provider));
+  const result=run.result||{},waitingCodes=['awaiting_publication','awaiting_collection'];
+  const waiting=(result.sources||[]).filter(s=>s.enabled&&s.issues.some(i=>waitingCodes.includes(i.issue)));
+  const sources=(result.sources||[]).filter(s=>s.enabled&&(s.issues.some(i=>!waitingCodes.includes(i.issue))||s.error||s.provider));
+  const tasks=result.coverage_tasks||[],gaps=(result.coverage_gaps||[]).filter(x=>!result.coverage_tasks||x.issue!=='no_configured_source');
   const label=key=>config.series.find(s=>s.key===key)?.name||key;
-  return '<p class="muted">'+esc(auditLabel(result.stage))+' · '+auditText('已检查','Sources checked')+' '+(result.checked_sources??'—')+' · '+auditText('候选','Candidates')+' '+(result.candidates?.length??'—')+'</p>'+
+  return '<p class="muted">'+esc(result.stage==='complete'?auditRunStatus(run):auditLabel(result.stage))+' · '+auditText('已检查','Sources checked')+' '+(result.checked_sources??'—')+' · '+auditText('候选','Candidates')+' '+(result.candidates?.length??'—')+'</p>'+
     (result.review?'<p class="audit-review">'+esc(result.review[isEnglish()?'en':'zh'])+'</p>':'')+
     ((result.errors||[]).length?'<h3>'+auditText('未完成项与报错','Incomplete steps and errors')+'</h3>'+auditList(result.errors.map(x=>esc(auditLabel(x)))):'')+
+    ((result.verification_warnings||[]).length?'<details open><summary>'+auditText('候选验证受限与待复核','Candidate verification limits and follow-ups')+' ('+result.verification_warnings.length+')</summary>'+auditList(result.verification_warnings.map(esc))+'</details>':'')+
     '<details open><summary>'+auditText('采集故障与数据状态','Collector errors and data status')+' ('+sources.length+')</summary>'+auditList(sources.map(s=>auditCollector(s,label)))+'</details>'+
+    (waiting.length?'<details><summary>'+auditText('等待发布与采集','Awaiting publication or collection')+' ('+waiting.length+')</summary>'+auditList(waiting.map(s=>auditCollector(s,label)))+'</details>':'')+
     '<details><summary>'+auditText('重点报价时效','Priority quote freshness')+'</summary>'+auditList((result.sources||[]).filter(s=>['quote_nqintel','quote_vix','quote_usdjpy'].includes(s.task)&&s.enabled&&s.quote_states?.length).map(s=>auditCollector(s,label)))+'</details>'+
-    '<details><summary>'+auditText('覆盖缺口','Coverage gaps')+' ('+(result.coverage_gaps?.length||0)+')</summary>'+auditList((result.coverage_gaps||[]).map(item=>esc(item.region?auditLabel(item.region):label(item.series))+' · '+esc(auditLabel(item.kind))+' · '+esc(auditLabel(item.issue))))+'</details>'+
-    '<details open><summary>'+auditText('候选来源与试采','Candidate sources and samples')+' ('+(result.candidates?.length||0)+')</summary>'+auditList((result.candidates||[]).map(item=>'<strong>'+esc(item.id)+'</strong> · '+auditLink(item.docs,item.name)+' · '+esc(auditLabel(item.status))+(item.region?' · '+esc(auditLabel(item.region)):'')+(item.url?' · '+auditLink(item.url,auditText('接口','Endpoint')):'')+(item.sample_count?' · '+auditText('样本','Samples')+' '+item.sample_count:'')+(item.sample_latest?' · '+auditText('样本日期','Sample date')+' '+esc(item.sample_latest):'')+(item.detail?' · '+esc(item.detail):'')+(item.probe_status?' · '+esc(auditLabel(item.probe_status)):'')+(item.production_success?' · '+auditText('生产上次成功','Last production success')+' '+esc(auditDate(item.production_success)):'')+(item.production_error?' · '+auditText('生产采集错误','Production error')+' '+esc(item.production_error):'')+(item.docs_status?' · '+auditText('文档读取','Documentation')+' '+esc(item.docs_status):'')+(item.auth?' · '+auditText('试采无需密钥','Sample requires no key'):'')+(item.terms?' · '+auditText('条款','Terms')+' '+esc(item.terms==='review_required'?auditText('待复核','Review required'):item.terms):'')+(item.terms_excerpt?'<small class="row-note">'+esc(item.terms_excerpt)+'</small>':'')))+'</details>'+
+    '<details><summary>'+auditText('覆盖缺口','Coverage gaps')+' ('+gaps.length+')</summary>'+auditList(gaps.map(item=>esc(item.region?auditLabel(item.region):label(item.series))+' · '+esc(auditLabel(item.kind))+' · '+esc(auditLabel(item.issue))))+'</details>'+
+    (tasks.length?'<details><summary>'+auditText('覆盖建设待办（非采集故障）','Coverage expansion tasks (not collector failures)')+' ('+tasks.length+')</summary>'+auditList(tasks.map(item=>esc(item.region?auditLabel(item.region):label(item.series))+' · '+esc(auditLabel(item.kind))+' · '+esc(auditLabel(item.issue))))+'</details>':'')+
+    '<details open><summary>'+auditText('候选来源与试采','Candidate sources and samples')+' ('+(result.candidates?.length||0)+')</summary>'+auditList((result.candidates||[]).map(item=>'<strong>'+esc(item.id)+'</strong> · '+auditLink(item.docs,item.name)+' · '+esc(auditLabel(item.status))+(item.region?' · '+esc(auditLabel(item.region)):'')+(item.url?' · '+auditLink(item.url,auditText('接口','Endpoint')):'')+(item.sample_count?' · '+auditText('样本','Samples')+' '+item.sample_count:'')+(item.sample_latest?' · '+(item.sample_time_basis==='completed_candle_close'?auditText('已完成 K 线收盘','Completed candle close'):auditText('观测期','Observation period'))+' '+esc(auditDate(item.sample_latest)):'')+(item.provider_updated?' · '+auditText('提供方更新时间','Provider updated')+' '+esc(item.provider_updated):'')+(item.sample_checked?' · '+auditText('试采时间','Sample checked')+' '+esc(auditDate(item.sample_checked)):'')+(item.detail?' · '+esc(item.detail):'')+(item.probe_status?' · '+esc(auditLabel(item.probe_status)):'')+(item.candidate_role?' · '+esc(auditLabel(item.candidate_role)):'')+(item.adoption_status?' · '+esc(auditLabel(item.adoption_status)):'')+(item.production_state?' · '+esc(auditLabel(item.production_state)):'')+(item.production_success?' · '+auditText('生产上次成功','Last production success')+' '+esc(auditDate(item.production_success)):'')+(item.production_error?' · '+auditText('生产采集错误','Production error')+' '+esc(item.production_error):'')+(item.docs_status?' · '+auditText('文档读取','Documentation')+' '+esc(auditLabel(item.docs_status)):'')+(item.auth?' · '+auditText('试采无需密钥','Sample requires no key'):'')+(item.terms?' · '+auditText('条款','Terms')+' '+esc(item.terms==='review_required'?auditText('待复核','Review required'):item.terms):'')+(item.terms_excerpt?'<small class="row-note">'+esc(item.terms_excerpt)+'</small>':'')))+'</details>'+
     (result.github_excluded?'<p class="muted">'+auditText('已过滤无关 GitHub 仓库','Unrelated GitHub repositories filtered')+' '+esc(result.github_excluded)+'</p>':'')+
     auditEvents(result)+
     '<details><summary>'+auditText('备用源切换记录','Backup switch history')+' ('+(result.switches?.length||0)+')</summary>'+auditList((result.switches||[]).map(item=>esc(date(item.stamp))+' · '+esc(item.target)+' · '+esc(auditLabel(item.action))+' · '+esc(item.provider)+(item.period?' · '+esc(date(item.period)):'')+(item.reason?' · '+esc(auditLabel(item.reason)):'')))+'</details>';
@@ -359,7 +384,7 @@ function paintAudit(){
   const runs=auditState?.runs||[],run=runs.find(x=>String(x.id)===String(auditRunId))||runs[0];
   const control=$('manual-source-audit');control.disabled=auditPending||!!auditState?.busy;
   const state=$('audit-run-message');state.textContent=auditPending?auditText('正在发起…','Starting…'):auditState?.busy?auditText('巡检正在运行。','Audit is running.'):'';
-  const content=(runs.length?'<label>'+auditText('巡检记录','Audit runs')+'<select id="audit-run-select">'+runs.map(x=>'<option value="'+x.id+'" '+(x.id===run?.id?'selected':'')+'>'+esc(date(x.started))+' · #'+x.id+' · '+esc(auditLabel(x.status))+'</option>').join('')+'</select></label>':'')+(run?auditReport(run):'<p class="muted">'+auditText('等待首轮巡检。','Waiting for the first audit.')+'</p>');
+  const content=(runs.length?'<label>'+auditText('巡检记录','Audit runs')+'<select id="audit-run-select">'+runs.map(x=>'<option value="'+x.id+'" '+(x.id===run?.id?'selected':'')+'>'+esc(date(x.started))+' · #'+x.id+' · '+esc(auditRunStatus(x))+'</option>').join('')+'</select></label>':'')+(run?auditReport(run):'<p class="muted">'+auditText('等待首轮巡检。','Waiting for the first audit.')+'</p>');
   if(panel.dataset.rendered!==content){panel.dataset.rendered=content;panel.innerHTML=content;localizeAdminTree(panel);}
 }
 async function refreshAudit(){

@@ -33,12 +33,13 @@ class RetentionTests(unittest.TestCase):
                 db.execute("INSERT INTO research_pages(event,checked,excerpt) VALUES(?,?,?)", (event_id, store.now(), "excerpt"))
             return event_id
 
-    def test_prunes_only_news_older_than_seven_days_and_related_pages(self):
+    def test_prunes_media_after_seven_days_but_keeps_official_for_thirty(self):
         old_utc = (datetime.now(timezone.utc) - timedelta(days=8)).isoformat()
         old_offset = (datetime.now(timezone(timedelta(hours=8))) - timedelta(days=9)).isoformat()
         recent = (datetime.now(timezone.utc) - timedelta(days=6)).isoformat()
         old_news = self.add_event("media", old_utc, "old-media")
         old_official = self.add_event("official", old_offset, "old-official")
+        ancient_official = self.add_event("official", (datetime.now(timezone.utc) - timedelta(days=31)).isoformat(), "ancient-official")
         recent_news = self.add_event("media", recent, "recent-media")
         old_calendar = self.add_event("calendar", old_utc, "old-calendar")
 
@@ -46,8 +47,9 @@ class RetentionTests(unittest.TestCase):
         with store.session() as db:
             remaining = {row["fingerprint"] for row in db.execute("SELECT fingerprint FROM events")}
             pages = {row["event"] for row in db.execute("SELECT event FROM research_pages")}
-        self.assertEqual(remaining, {"recent-media", "old-calendar"})
-        self.assertEqual(pages, {recent_news})
+        self.assertEqual(remaining, {"old-official", "recent-media", "old-calendar"})
+        self.assertEqual(pages, {old_official, recent_news})
+        self.assertNotIn(ancient_official, pages)
         self.assertIn("recent-media", remaining)
         self.assertIn("old-calendar", remaining)
 
@@ -57,20 +59,28 @@ class RetentionTests(unittest.TestCase):
         # Naive timestamps follow the application rule (UTC+8), including dates.
         old_naive = (cutoff - timedelta(hours=9)).astimezone(timezone(timedelta(hours=8))).replace(tzinfo=None).isoformat()
         exact = cutoff.isoformat()
+        old_official = (cutoff - timedelta(days=1)).isoformat()
+        old_media = (cutoff - timedelta(days=1)).isoformat()
+        kept_official_id = self.add_event("official", old_official, "recent-official-older-than-7d")
+        old_media_id = self.add_event("media", old_media, "old-media-older-than-7d")
         old_id = self.add_event("media", old_naive, "old-naive")
         keep_id = self.add_event("official", exact, "exact-cutoff")
-        self.assertEqual(retention.prune_old_news(now=now), 1)
+        self.assertEqual(retention.prune_old_news(now=now), 2)
         with store.session() as db:
             remaining = {row["id"] for row in db.execute("SELECT id FROM events")}
+            remaining_fingerprints = {row["fingerprint"] for row in db.execute("SELECT fingerprint FROM events")}
+        self.assertIn("recent-official-older-than-7d", remaining_fingerprints)
+        self.assertNotIn("old-media-older-than-7d", remaining_fingerprints)
         self.assertNotIn(old_id, remaining)
         self.assertIn(keep_id, remaining)
 
     def test_days_must_be_positive_integer(self):
         for invalid in (0, -1, True, "7"):
-            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+            with self.subTest(days=invalid), self.assertRaises(ValueError):
                 retention.prune_old_news(invalid)
+            with self.subTest(official_days=invalid), self.assertRaises(ValueError):
+                retention.prune_old_news(official_days=invalid)
 
 
 if __name__ == "__main__":
     unittest.main()
-

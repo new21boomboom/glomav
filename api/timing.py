@@ -8,9 +8,14 @@ from .store import UTC
 
 CN=ZoneInfo('Asia/Shanghai')
 NY=ZoneInfo('America/New_York')
+JAKARTA=ZoneInfo('Asia/Jakarta')
+HO_CHI_MINH=ZoneInfo('Asia/Ho_Chi_Minh')
 _calendar_lock=Lock()
 
-_cached_calendar = lru_cache(maxsize=8)(xc.get_calendar)
+CLOSED_STATES = frozenset(('休市', '午间休市', '夜间休市', '周末休市'))
+
+EQUITY_CALENDARS = frozenset(('XSHG','XNYS','XKRX','XHKG','XTKS','XETR','XTAI','XBOM','XIDX','BVMF'))
+_cached_calendar = lru_cache(maxsize=len(EQUITY_CALENDARS))(xc.get_calendar)
 
 def calendar(code):
     # Calendar construction can mutate shared state inside exchange_calendars.
@@ -25,11 +30,95 @@ def clock(market, when=None):
         except (ValueError, IndexError):
             return {'state': '交易日历待更新', 'next': None, 'last': None}
     if market=='24/7':return {'state':'连续交易','next':(t.normalize()+pd.Timedelta(days=1)).isoformat(),'last':(t.normalize()-pd.Timedelta(days=1)).date().isoformat()}
-    if market not in ('XSHG','XNYS','XKRX','XHKG','XTKS','XETR','XTAI'):return {'state':'按来源发布','next':None,'last':None}
+    if market == 'XIDX':
+        return regional_clock('XIDX', t, JAKARTA, ((9, 0, 12, 0), (13, 30, 16, 0)),
+                              friday=((9, 0, 11, 30), (14, 0, 16, 0)))
+    if market == 'XVN':
+        return regional_clock('XVN', t, HO_CHI_MINH, ((9, 0, 11, 30), (13, 0, 14, 45)))
+    if market not in EQUITY_CALENDARS:return {'state':'按来源发布','next':None,'last':None}
     try:
-        c=calendar(market); upcoming=c.next_close(t); last=c.previous_close(t+pd.Timedelta(minutes=1))
-        return {'state':'交易中' if c.is_open_on_minute(t) else '休市','next':upcoming.isoformat(),'last':last.tz_convert(c.tz).date().isoformat()}
+        c=calendar(market)
+        local=t.tz_convert(c.tz)
+        day=local.date().isoformat()
+        is_session=c.is_session(day)
+        session=day if is_session else c.date_to_session(day,direction='previous').date().isoformat()
+        row=c.schedule.loc[session]
+        open_at, close_at = row['open'], row['close']
+        break_start, break_end = row.get('break_start'), row.get('break_end')
+        if not is_session:
+            state='周末休市' if local.weekday() >= 5 else '休市'
+            upcoming=c.next_open(t)
+        elif pd.notna(break_start) and pd.notna(break_end) and break_start <= t < break_end:
+            state='午间休市'; upcoming=break_end
+        elif open_at <= t < close_at and (pd.isna(break_start) or not (break_start <= t < break_end)):
+            state='交易中'; upcoming=break_start if pd.notna(break_start) and t < break_start else close_at
+        else:
+            state='夜间休市'; upcoming=c.next_open(t)
+        # `last` means the most recently completed daily candle, not the
+        # current trading session. This is shared by audit freshness and trend history.
+        completed = session
+        if is_session and t < close_at:
+            completed = c.previous_session(session).date().isoformat()
+        completed_close = c.session_close(completed)
+        return {'state':state,'next':upcoming.isoformat(),
+                'last':completed, 'last_close':completed_close.isoformat()}
     except (ValueError,IndexError): return {'state':'交易日历待更新','next':None,'last':None}
+
+
+def regional_clock(code, t, timezone, intervals, friday=None):
+    """Clock for exchanges whose public calendar lacks the intraday break."""
+    local=t.tz_convert(timezone)
+    day=local.date()
+    exchange_calendar = calendar(code) if code in EQUITY_CALENDARS else None
+    is_session = exchange_calendar.is_session(day.isoformat()) if exchange_calendar else day.weekday() < 5
+    if not is_session:
+        previous = (exchange_calendar.date_to_session(day.isoformat(), direction='previous').date()
+                    if exchange_calendar else day-dt.timedelta(days=day.weekday()-4))
+        if exchange_calendar:
+            next_open = exchange_calendar.next_open(t)
+        else:
+            next_day=day+dt.timedelta(days=1)
+            while next_day.weekday() >= 5: next_day+=dt.timedelta(days=1)
+            next_open=dt.datetime.combine(next_day,dt.time(*intervals[0][:2]),timezone)
+        previous_intervals = friday if previous.weekday()==4 and friday else intervals
+        return {'state':'周末休市' if day.weekday() >= 5 else '休市',
+                'next':next_open.isoformat() if next_open is not None else None,
+                'last':previous.isoformat(),
+                'last_close':dt.datetime.combine(previous,dt.time(*previous_intervals[1][2:]),timezone).isoformat()}
+    active=friday if friday and day.weekday()==4 else intervals
+    minute=local.hour*60+local.minute
+    first_start=active[0][0]*60+active[0][1]
+    first_end=active[0][2]*60+active[0][3]
+    second_start=active[1][0]*60+active[1][1]
+    second_end=active[1][2]*60+active[1][3]
+    if first_start <= minute < first_end or second_start <= minute < second_end:
+        state='交易中'
+    elif first_end <= minute < second_start:
+        state='午间休市'
+    else:
+        state='夜间休市'
+    # The trading date remains incomplete until the final session ends (including
+    # the lunch break). Before then, keep the prior completed exchange session.
+    if minute < second_end:
+        previous_day=day-dt.timedelta(days=1)
+        if exchange_calendar:
+            last=exchange_calendar.date_to_session(previous_day.isoformat(), direction='previous').date()
+        else:
+            last=previous_day
+            while last.weekday() >= 5:
+                last-=dt.timedelta(days=1)
+    else:
+        last=day
+    next_start=dt.datetime.combine(day,dt.time(*active[0][:2]),timezone)
+    if minute >= second_end:
+        next_day=day+dt.timedelta(days=1)
+        while next_day.weekday() >= 5: next_day+=dt.timedelta(days=1)
+        next_start=dt.datetime.combine(next_day,dt.time(*active[0][:2]),timezone)
+    elif minute >= first_end:
+        next_start=dt.datetime.combine(day,dt.time(*active[1][:2]),timezone)
+    last_intervals = friday if friday and last.weekday()==4 else intervals
+    return {'state':state,'next':next_start.isoformat(),'last':last.isoformat(),
+            'last_close':dt.datetime.combine(last,dt.time(*last_intervals[1][2:]),timezone).isoformat()}
 
 
 def shfe_clock(t):
@@ -50,7 +139,18 @@ def shfe_clock(t):
         # Gold and silver trade at night before the next ordinary trading day.
         following = night + dt.timedelta(days=3 if night.weekday() == 4 else 1)
         is_open = c.is_session(night.isoformat()) and c.is_session(following.isoformat())
-    return {'state': '交易中' if is_open else '休市', 'next': None, 'last': last}
+    if is_open:
+        state='交易中'
+    elif local.weekday() >= 5:
+        state='周末休市'
+    elif is_day and (1015 <= hhmm < 1030 or 1130 <= hhmm < 1330):
+        state='午间休市'
+    elif is_day and (hhmm >= 2100 or hhmm < 230):
+        state='夜间休市'
+    else:
+        state='休市'
+    return {'state': state, 'next': None, 'last': last,
+            'last_close': dt.datetime.combine(dt.date.fromisoformat(last), dt.time(15), CN).isoformat()}
 
 
 def vix_clock(t):
@@ -63,9 +163,11 @@ def vix_clock(t):
         hhmm = local.hour * 100 + local.minute
         is_open = (315 <= hhmm < 925) or (hhmm >= 930 and t < close)
         last = day if t >= close else c.previous_session(day).date().isoformat()
-        return {'state': '交易中' if is_open else '休市', 'next': close.isoformat() if t < close else None, 'last': last}
+        weekend = (local.weekday() == 4 and local.hour >= 17) or local.weekday() == 5 or (local.weekday() == 6 and local.hour < 17)
+        state='交易中' if is_open else ('周末休市' if weekend else '夜间休市')
+        return {'state': state, 'next': close.isoformat() if t < close else None, 'last': last}
     last = c.date_to_session(day, direction='previous').date().isoformat()
-    return {'state': '休市', 'next': None, 'last': last}
+    return {'state': '周末休市' if local.weekday() >= 5 else '休市', 'next': None, 'last': last}
 
 
 def fresh(series,row,when=None):
@@ -77,7 +179,7 @@ def fresh(series,row,when=None):
         as_of=row.get('published')
         return bool(as_of and 0<=(t.astimezone(NY).date()-dt.date.fromisoformat(as_of)).days<=series.max_age_days)
     if '5 分钟' in series.freq:
-        if mark['state']=='休市':return period[:10]>=(mark['last'] or '9999')
+        if mark['state'] in CLOSED_STATES:return period[:10]>=(mark['last'] or '9999')
         return t-dt.datetime.fromisoformat(period)<dt.timedelta(minutes=18)
     if mark['last']:
         if period>=mark['last']:return True

@@ -10,7 +10,7 @@ from . import custom, feeds, runtime, store
 from .catalog import YAHOO_QUOTE_CODES, registry
 from .quotes import EXCHANGE_ZONES, completed_history, usable_quote
 from .source_inventory import FRED, YAHOO, inventory, public_url
-from .timing import clock, fresh
+from .timing import CLOSED_STATES, clock, fresh
 
 # The provider series are direct mirrors of the Treasury publication.
 FRED_CODES = {'us2':'DGS2', 'us10':'DGS10', 'real10':'DFII10'}
@@ -96,7 +96,7 @@ def quote_check(row, definition, daily, when, key):
     if stamp.tzinfo is None or abs((stamp.astimezone(zone).date()-session_date).days)>slack:
         return False, 'invalid_session'
     mark = clock(definition.market, when)
-    if mark['state'] in ('休市','交易日历待更新'):
+    if mark['state'] in (*CLOSED_STATES, '交易日历待更新'):
         return False, 'not_expected'
     if not usable_quote(row,daily[-1] if daily else None,when):
         return False, 'stale_quote'
@@ -229,7 +229,7 @@ def collect(task, entries, fetch_primary, config):
     when=dt.datetime.now(store.UTC)
     definitions=registry(config=config)
     if task.key.startswith('quote_') and all(clock(definitions[entry['series']].market,when)['state']
-            in ('休市','交易日历待更新') for entry in entries.values()):
+            in (*CLOSED_STATES, '交易日历待更新') for entry in entries.values()):
         return
     try:
         output=fetch_primary()

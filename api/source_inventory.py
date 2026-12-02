@@ -39,6 +39,7 @@ class Source:
 
 SOURCES = {
     'bao': Source(('https://www.baostock.com/baostock/index.php',), tuple(BAO), method='SDK'),
+    'index_vnindex': Source((feeds.VNDIRECT_HISTORY,), ('vnindex',)),
     'index_hstech': Source(('https://push2his.eastmoney.com/api/qt/stock/kline/get',), ('hstech',)),
     'silver': Source((SINA_DAILY+'var%20_S=/InnerFuturesNewService.getDailyKLine',), ('silver',), method='JSONP'),
     'gold_futures': Source((SINA_DAILY+'var%20_S=/InnerFuturesNewService.getDailyKLine',), ('au_main',), method='JSONP'),
@@ -63,7 +64,7 @@ SOURCES = {
     'nbs': Source((feeds.NBS,), ('cncpi','pmi','industry','retail'), method='HTML'),
     'quote_dxy': Source((SINA,), ('dxy',), 'quote', 'JSONP'),
     'quote_kospi': Source(('https://m.stock.naver.com/api/index/KOSPI/basic',), ('kospi',), 'quote'),
-    'quote_taiwan': Source(('https://mis.twse.com.tw/stock/api/getStockInfo.jsp',), ('taiwan',), 'quote'),
+    'quote_taiwan': Source(('https://mis.twse.com.tw/stock/api/getStockInfo.jsp', YAHOO + quote('^TWII', safe='')), ('taiwan',), 'quote'),
     polymarket.MARKET_TASK: Source((polymarket.MARKETS,), kind='prediction', publisher='Polymarket'),
 }
 for key in ('btc','eth'):
@@ -77,6 +78,8 @@ for key, (symbol, _) in YAHOO_QUOTE_CODES.items():
     SOURCES.setdefault('quote_'+key, Source(urls, (key,), 'quote'))
 for key in set(SINA_CHINA_INDEXES) | set(SINA_DOMESTIC_FUTURES) | set(SINA_OIL_FUTURES) | set(SPOT_METAL_SYMBOLS):
     SOURCES['quote_'+key] = Source((SINA,), (key,), 'quote', 'JSONP')
+for key in ('sse','szse','csi300','chinext'):
+    SOURCES['quote_'+key] = Source((SINA, feeds.EASTMONEY_QUOTE), (key,), 'quote', 'JSONP / JSON')
 for prefix, keys in (('oil_history_', SINA_OIL_FUTURES), ('spot_history_', SPOT_METAL_SYMBOLS)):
     for key in keys:
         SOURCES[prefix+key] = Source((SINA_DAILY+'{date}/GlobalFuturesService.getGlobalFuturesDailyKLine',), (key,), method='JSONP')
@@ -86,6 +89,16 @@ for key, url, publisher, region, method in (
     ('ecb_news','https://www.ecb.europa.eu/rss/press.html','ECB','Europe','RSS'),
     ('sec_news',feeds.SEC_NEWS,'SEC','US','RSS'), ('boj_news',feeds.BOJ_NEWS,'BOJ','Japan','RSS'),
     ('google_news','https://news.google.com/rss/search','Google News','Global','RSS'),
+    ('bok_news',feeds.BOK_PRESS,'Bank of Korea','Korea','RSS'),
+    ('cbc_news',feeds.CBC_PRESS,'Central Bank of Taiwan','Taiwan','HTML'),
+    ('hkma_news',feeds.HKMA_PRESS,'HKMA','Hong Kong','JSON API'),
+    ('boc_news',feeds.BOC_PRESS,'Bank of Canada','Canada','RSS'),
+    ('rba_news',feeds.RBA_PRESS,'RBA','Australia','RSS'),
+    ('rbi_news',feeds.RBI_PRESS,'RBI','India','RSS'),
+    ('bok_calendar',feeds.BOK_WEEKLY,'Bank of Korea','Korea','RSS + PDF'),
+    ('boj_calendar',feeds.BOJ_CALENDAR,'BOJ','Japan','HTML'),
+    ('boc_calendar',feeds.BOC_CALENDAR,'Bank of Canada','Canada','HTML'),
+    ('rba_calendar',feeds.RBA_COMING_UP,'RBA','Australia','HTML'),
     ('bls_calendar','https://www.bls.gov/schedule/news_release/bls.ics','BLS','US','ICS'),
     ('xoomar_calendar',feeds.XOOMAR_CALENDAR,'XOOMAR','US','API'), ('bea_calendar',feeds.BEA_CALENDAR,'BEA','US','ICS'),
     ('nbs_calendar',feeds.NBS_CALENDAR,'NBS','CN','HTML'), ('ecb_calendar',feeds.ECB_CALENDAR,'ECB','Europe','HTML'),

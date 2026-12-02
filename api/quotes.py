@@ -4,7 +4,7 @@ import math
 from zoneinfo import ZoneInfo
 
 from . import store
-from .timing import clock
+from .timing import CLOSED_STATES, clock
 
 QUOTE_MAX_AGE = dt.timedelta(minutes=20)
 CRYPTO_KEYS = ('btc', 'eth')
@@ -12,7 +12,8 @@ PRICE_GROUPS = {'美国股市', '中国股市', '全球股市', '贵金属', '�
 PRICE_DAILY_FREQS = {'日线', '日线 UTC', '日收盘', '日结算', '日净值', '日度参考价', '日度现货', '日度'}
 EXCHANGE_EQUITY_GROUPS = {'美国股市', '中国股市', '全球股市'}
 EXCHANGE_ZONES = {'XNYS': 'America/New_York', 'XSHG': 'Asia/Shanghai', 'XHKG': 'Asia/Hong_Kong',
-                  'XKRX': 'Asia/Seoul', 'XTKS': 'Asia/Tokyo', 'XETR': 'Europe/Berlin', 'XTAI': 'Asia/Taipei'}
+                  'XKRX': 'Asia/Seoul', 'XTKS': 'Asia/Tokyo', 'XETR': 'Europe/Berlin', 'XTAI': 'Asia/Taipei',
+                  'XBOM': 'Asia/Kolkata', 'XIDX': 'Asia/Jakarta', 'XVN': 'Asia/Ho_Chi_Minh', 'BVMF': 'America/Sao_Paulo'}
 
 
 def completed_history(series, rows, when):
@@ -57,15 +58,15 @@ def price_change(value, baseline):
     return move, (value > baseline) - (value < baseline)
 
 
-def usable_quote(quote, daily, when):
+def usable_quote(quote, daily, when, *, max_age=QUOTE_MAX_AGE):
     if not quote or (daily and quote['session_date'] < daily['period'][:10]):
         return None
     try:
         dt.date.fromisoformat(quote['session_date'])
         stamp = dt.datetime.fromisoformat(quote['stamp'])
         seen = dt.datetime.fromisoformat(quote['seen'])
-        timely = -dt.timedelta(minutes=2) <= when - stamp <= QUOTE_MAX_AGE
-        collected = dt.timedelta(0) <= when - seen <= QUOTE_MAX_AGE
+        timely = -dt.timedelta(minutes=2) <= when - stamp <= max_age
+        collected = dt.timedelta(0) <= when - seen <= max_age
     except (TypeError, ValueError):
         return None
     if not timely or not collected or not math.isfinite(quote['value']) or quote['value'] <= 0:
@@ -74,11 +75,43 @@ def usable_quote(quote, daily, when):
     return {**quote, 'change_pct': change_pct, 'direction': direction}
 
 
+def research_quote(series, quote, daily, when):
+    if quote and series.group in EXCHANGE_EQUITY_GROUPS and series.freq == '日线' and series.market in EXCHANGE_ZONES:
+        market = clock(series.market, when)
+        completed = market['last']
+        if market['state'] in CLOSED_STATES and market.get('last_close') and quote['session_date'] == completed:
+            if daily and daily['period'] >= completed:
+                return None
+            try:
+                close = dt.datetime.fromisoformat(market['last_close'])
+                stamp = dt.datetime.fromisoformat(quote['stamp'])
+                seen = dt.datetime.fromisoformat(quote['seen'])
+                local_date = stamp.astimezone(ZoneInfo(EXCHANGE_ZONES[series.market])).date().isoformat()
+                # A post-close quote for this completed session stays usable until the daily bar arrives.
+                if local_date == completed and close <= stamp <= when and close <= seen <= when:
+                    checked = usable_quote(quote, daily, when, max_age=when - close)
+                    if checked:
+                        return {**checked, 'session_closed': True}
+            except (TypeError, ValueError):
+                return None
+    return usable_quote(quote, daily, when)
+
+
+def latest_card_quote(quote, daily, market_close=None):
+    if not quote or (daily and quote['session_date'] < daily['period'][:10]):
+        return None
+    if daily and market_close and quote['session_date'] == daily['period'][:10]:
+        if dt.datetime.fromisoformat(quote['stamp']) <= dt.datetime.fromisoformat(market_close):
+            return None
+    change_pct, direction = price_change(quote['value'], quote['previous_close'])
+    return {**quote, 'change_pct': change_pct, 'direction': direction}
+
+
 def price_observation(series, rows, quote):
     if quote:
         return {'kind': 'quote', **{k: quote[k] for k in (
             'session_date', 'stamp', 'value', 'previous_close', 'change_pct', 'direction', 'source')},
-            'name': series.name, 'unit': series.unit}
+            'name': series.name, 'unit': series.unit, 'session_closed': quote.get('session_closed', False)}
     if not rows or (series.group not in PRICE_GROUPS and series.market != 'VIX') or series.freq not in PRICE_DAILY_FREQS:
         return None
     last = rows[-1]

@@ -3,6 +3,8 @@ import json
 import os
 import tempfile
 import unittest
+from contextlib import contextmanager
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
@@ -28,6 +30,15 @@ class PriceFactsTests(unittest.TestCase):
         self.client = TestClient(app)
         self.client.__enter__()
         self.addCleanup(self.client.__exit__, None, None, None)
+
+    @contextmanager
+    def web_time(self, when):
+        # Keep the real datetime module intact for pandas and the exchange calendar.
+        local_datetime = SimpleNamespace(**vars(dt))
+        local_datetime.datetime = Mock(wraps=dt.datetime)
+        local_datetime.datetime.now.side_effect = when.astimezone
+        with patch('api.web.dt', local_datetime):
+            yield
 
     def quote(self, db, key, value, baseline, quote_age=5, collection_age=3, session_date='2026-12-01'):
         stamp = (self.now - dt.timedelta(minutes=quote_age)).isoformat()
@@ -94,8 +105,7 @@ class PriceFactsTests(unittest.TestCase):
                            (self.now.isoformat(), 'ai', store.dumps(snap), store.dumps(narrative), lang))
             self.quote(db, 'xagusd', 41, 42.962, quote_age=1)
         for lang in ('zh', 'en'):
-            with patch('api.web.dt.datetime', wraps=dt.datetime) as clock:
-                clock.now.return_value = self.now
+            with self.web_time(self.now):
                 home = self.client.get('/api/overview', params={'lang': lang}).json()
             latest_id = self.client.get('/api/reports', params={'lang': lang, 'list_only': True}).json()['history'][0]['id']
             report = self.client.get(f'/api/reports/{latest_id}', params={'lang': lang, 'compact': True}).json()
@@ -123,8 +133,7 @@ class PriceFactsTests(unittest.TestCase):
             self.assertEqual(sectors['us']['trend_point']['value'], 101)
             self.assertEqual(sectors['us']['trend_point']['period'], '2026-12-01')
             facts = {k: f for key in ('us', 'oil', 'cny') for k, f in sectors[key]['market_prices'].items()}
-        with patch('api.web.dt.datetime', wraps=dt.datetime) as time:
-            time.now.return_value = self.now
+        with self.web_time(self.now):
             cards = {s['key']: s for s in self.client.get('/api/market?compact=true').json()['series']}
             overview = self.client.get('/api/overview?lang=en').json()
         for key in ('sp500', 'nasdaq', 'wti_futures', 'brent_futures', 'usdcny', 'eurusd'):
@@ -155,6 +164,70 @@ class PriceFactsTests(unittest.TestCase):
             completed = self.sectors(db, when=self.now + dt.timedelta(hours=3, days=4))['us']['market_prices']['sp500']
             self.assertEqual((completed['kind'], completed['session_date'], completed['value']),
                              ('daily_observation', '2026-12-01', 103))
+
+    def test_csi300_post_close_quote_bridges_missing_daily_bar_in_both_languages(self):
+        when = dt.datetime(2026, 12, 2, 9, 25, tzinfo=store.UTC)
+        session = '2026-12-02'
+        seen = '2026-12-02T09:20:12+00:00'
+        args = ('csi300', 4076.0921, 4082.2679)
+        with store.session() as db, patch.object(store, 'now', return_value=seen):
+            for days in range(70, 0, -1):
+                period = (when.date() - dt.timedelta(days=days)).isoformat()
+                store.put(db, 'csi300', period, 4082.2679, self.url)
+            store.put_quote(db, *args, '2026-12-02T06:55:00+00:00', session, 'Test quote', self.url)
+            cn = self.sectors(db, when=when)['cn']
+            self.assertIsNone(cn['frames']['swing']['side'])
+            store.put_quote(db, *args, '2026-12-02T07:35:39+00:00', session, 'Test quote', self.url)
+            for lang in ('zh', 'en'):
+                with self.subTest(lang=lang):
+                    cn = self.sectors(db, lang=lang, when=when)['cn']
+                    self.assertEqual(cn['trend_point']['period'], session)
+                    self.assertFalse(cn['trend_point']['live'])
+                    self.assertTrue(cn['market_prices']['csi300']['session_closed'])
+                    self.assertAlmostEqual(cn['market_prices']['csi300']['change_pct'], -0.15128, places=4)
+                    self.assertTrue(all(frame['side'] is not None for frame in cn['frames'].values()))
+            after_next_close = when + dt.timedelta(days=1)
+            self.assertIsNone(self.sectors(db, when=after_next_close)['cn']['frames']['swing']['side'])
+            store.put(db, 'csi300', session, 4076, self.url)
+            cn = self.sectors(db, when=when)['cn']
+            self.assertEqual(cn['market_prices']['csi300']['kind'], 'daily_observation')
+            self.assertEqual(cn['trend_point']['value'], 4076)
+
+    def test_market_card_keeps_latest_quote_until_a_newer_close_exists(self):
+        with store.session() as db, patch.object(store, 'now', return_value='2026-12-02T04:20:00+00:00'):
+            store.put(db, 'sse', '2026-12-01', 3653.22, self.url)
+            store.put(db, 'sse', '2026-12-02', 3659, self.url)
+            store.put_quote(db, 'sse', 3662.45, 3653.22, '2026-12-02T03:30:00+00:00', '2026-12-02', 'Sina', self.url)
+        for hour, minute, retains_quote in [(4,25,True), (5,30,True), (7,5,False)]:
+            now = dt.datetime(2026, 12, 2, hour, minute, tzinfo=store.UTC)
+            with self.subTest(now=now), self.web_time(now):
+                card = next(item for item in self.client.get('/api/market?compact=true').json()['series'] if item['key']=='sse')
+                if retains_quote:
+                    self.assertEqual(card['quote']['stamp'], '2026-12-02T03:30:00+00:00')
+                    self.assertEqual(card['quote']['value'], 3662.45)
+                    self.assertEqual(card['periods'][-1], '2026-12-01')
+                else:
+                    self.assertIsNone(card['quote'])
+                    self.assertEqual(card['price']['session_date'], '2026-12-02')
+
+    def test_key_market_moves_use_lower_threshold_but_ignore_small_absolute_moves(self):
+        with store.session() as db, patch('api.engine.fresh', return_value=True):
+            start = dt.date(2026, 11, 1)
+            value = 100.0
+            store.put(db, 'eurusd', start.isoformat(), value, self.url)
+            for offset in range(1, 22):
+                value *= 1.001 if offset % 2 else 1 / 1.001
+                store.put(db, 'eurusd', (start + dt.timedelta(days=offset)).isoformat(), value, self.url)
+            value *= 1.013
+            store.put(db, 'eurusd', (start + dt.timedelta(days=22)).isoformat(), value, self.url)
+            changes = engine.market_changes(db, ['eurusd'], self.now)
+            self.assertEqual(len(changes), 1)
+            self.assertGreaterEqual(changes[0]['multiple'], engine.MARKET_CHANGE_MIN_MULTIPLE)
+            self.assertGreaterEqual(abs(changes[0]['change_pct']), engine.MARKET_CHANGE_MIN_ABS_PCT)
+
+            value *= 1.0001
+            store.put(db, 'eurusd', (start + dt.timedelta(days=23)).isoformat(), value, self.url)
+            self.assertEqual(engine.market_changes(db, ['eurusd'], self.now), [])
 
     def test_missing_exchange_calendar_keeps_only_earlier_local_days(self):
         # The next Korean trading date arrives before the corresponding UTC date.

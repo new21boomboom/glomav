@@ -157,15 +157,22 @@ class RoundSixAuditTests(unittest.TestCase):
         self.assertEqual((census['raw'],census['unique'],census['publishers']),(2,1,1))
         self.assertEqual(census['samples'][0]['providers'][0]['url'],'https://xoomar.com/release')
         statuses={(item['kind'],item['region']):item['issue'] for item in regions}
-        self.assertEqual(statuses['calendar','Europe'],'no_expected_release')
+        self.assertEqual(statuses['calendar','Europe'],'no_listed_release')
         self.assertEqual(statuses['calendar','US'],'partial_coverage')
         self.assertEqual(statuses['calendar','Brazil'],'no_configured_source')
 
     def test_discovery_separates_probe_403_and_production_success(self):
         bls=next(item for item in source_audit.CATALOGS if item[0]=='BLS')
         with patch.object(source_audit,'public_get',side_effect=ValueError('HTTP 403')):
-            candidate=source_audit.catalog_candidate(bls,{'success':self.now.isoformat(),'error':None})
+            candidate=source_audit.catalog_candidate(bls,{'task':'bls_calendar','enabled':True,
+                                                        'success':self.now.isoformat(),'error':None,'collector_status':'covered'})
         self.assertEqual((candidate['status'],candidate['probe_status']),('unverified','probe_access_denied'))
         self.assertEqual(candidate['production_success'],self.now.isoformat())
+        self.assertEqual(candidate['adoption_status'],'already_in_production')
+        rba=next(item for item in source_audit.CATALOGS if item[0]=='Reserve Bank of Australia')
+        with patch.object(source_audit,'public_get',side_effect=ValueError('HTTP 403')):
+            candidate=source_audit.catalog_candidate(rba)
+        self.assertEqual((candidate['status'],candidate['probe_status']),('unverified','probe_access_denied'))
+        self.assertNotIn('production_state',candidate)
         self.assertFalse(source_audit.relevant_repository({'name':'finance/Remote-Jobs','description':'Employment opportunities'}))
         self.assertTrue(source_audit.relevant_repository({'name':'sample/bond-feed','description':'Treasury market data API'}))
