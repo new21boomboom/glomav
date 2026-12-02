@@ -88,7 +88,17 @@ def translated_forecasts(db, report_id, lang):
     return items
 
 
-def overview_report(row, snapshot, *, latest=False):
+def overview_narrative(row, sectors, *, compact=False):
+    narrative = json.loads(row['narrative'])
+    fields = ('thesis', 'counter', 'action') if compact else ('thesis', 'counter', 'action', 'refs')
+    return {sector['id']: {key: item[key] for key in fields if key in item}
+            for sector in sectors if isinstance(item := narrative.get(sector['id']), dict)}
+
+
+def overview_report(row, snapshot, *, latest=False, compact=False):
+    if latest and compact:
+        return {'id': row['id'], 'stamp': row['stamp'], 'mode': row['mode'],
+                'narrative': overview_narrative(row, snapshot['sectors'], compact=True)}
     sectors = []
     for sector in snapshot['sectors']:
         point = sector.get('point')
@@ -98,11 +108,8 @@ def overview_report(row, snapshot, *, latest=False):
                         'frames': {h: {'side': sector['frames'][h]['side']} for h in ('short','swing')}})
     result = {'snapshot': {'sectors': sectors}}
     if latest:
-        narrative = json.loads(row['narrative'])
-        result.update(id=row['id'], stamp=row['stamp'], mode=row['mode'], narrative={
-            sector['id']: {key: item[key] for key in ('thesis','counter','action','refs') if key in item}
-            for sector in sectors if isinstance(item := narrative.get(sector['id']), dict)
-        })
+        result.update(id=row['id'], stamp=row['stamp'], mode=row['mode'],
+                      narrative=overview_narrative(row, sectors))
     return result
 
 
@@ -140,7 +147,8 @@ def market_card(key, series, rows, quotes, when):
 
 
 @app.get('/api/overview')
-def overview(lang: str = Query(default='zh', pattern='^(zh|en)$'), tz: str | None = None):
+def overview(lang: str = Query(default='zh', pattern='^(zh|en)$'), tz: str | None = None,
+             compact: bool = False):
     local_zone=viewer_timezone(tz)
     with store.session() as db:
         db.execute('BEGIN')
@@ -162,11 +170,15 @@ def overview(lang: str = Query(default='zh', pattern='^(zh|en)$'), tz: str | Non
             series=definitions[key]
             rows=daily_history(db,key,series,20,when)
             tickers.append({**market_card(key,series,rows,quotes,when),'points':overview_points(rows)})
-        today = dt.datetime.now(local_zone).date()
-        calendar_end = (today + dt.timedelta(days=7)).isoformat()
-        calendar = merge_calendar_events([event for event in recent_events(db, 600, 7, local_zone)
-                    if event['kind'] == 'calendar'
-                    and today.isoformat() <= event['stamp'][:10] <= calendar_end])
+        today = when.astimezone(local_zone).date()
+        calendar_end = today + dt.timedelta(days=8)
+        calendar_rows = db.execute(
+            "SELECT * FROM events WHERE kind='calendar' AND stamp>=? AND stamp<? AND source IS NOT ? "
+            'ORDER BY stamp DESC, id DESC',
+            (today.isoformat(), calendar_end.isoformat(), news.RETIRED_ORACLE))
+        calendar = merge_calendar_events(news.relevant_events(calendar_rows, 600))[:12]
+        if compact:
+            calendar = [event_display(item, calendar=True) for item in calendar]
         previous_ai = db.execute("SELECT id,stamp,narrative->'market_summary' AS market_summary,"
                                  "narrative->'market_summary_directions' AS market_summary_directions "
                                  "FROM reports WHERE mode='ai' AND lang=? ORDER BY id DESC LIMIT 1",(lang,)).fetchone()
@@ -177,15 +189,21 @@ def overview(lang: str = Query(default='zh', pattern='^(zh|en)$'), tz: str | Non
             if key not in definitions:continue
             series=definitions[key];rows=daily_history(db,key,series,2,when)
             compare[key]={**market_card(key,series,rows,quotes,when),'points':overview_points(rows)}
-        if lang=='en':
-            translated_snapshot(db,{'events':calendar},lang)
-        return {'snapshot': snap, 'latest': overview_report(published,snap,latest=True) if published else None,
+        latest = overview_report(published,snap,latest=True,compact=compact) if published else None
+        if compact:
+            sectors = []
+            for sector in snap['sectors']:
+                item = {key: value for key, value in sector.items() if key not in ('evidence', 'market_prices')}
+                item['has_primary_price'] = bool(sector.get('market_prices', {}).get(sector['primary']))
+                sectors.append(item)
+            snap = {**snap, 'sectors': sectors}
+        return {'snapshot': snap, 'latest': latest,
                 'previous': overview_report(reports[1],json.loads(reports[1]['snapshot'])) if len(reports)>1 else None,
                 'last_ai': ai_payload,
                 'tickers': tickers, 'settings': {'ai': model_enabled()}, 'cross_market':compare,
                 'changes':market_changes(db,ticker_keys,when),
                 'check': dict(check) if check else None,
-                'calendar': calendar[:12], 'server_time': store.now() }
+                'calendar': calendar, 'server_time': store.now() }
 
 
 @app.get('/api/market')
@@ -225,10 +243,26 @@ def event_display(item, *, calendar=False):
     return {key:item[key] for key in fields if key in item}
 
 
+def event_summary(db, lang, timezone, *, compact):
+    summary = news.summary_view(db, lang=lang, timezone=timezone)
+    translated_snapshot(db, summary, lang)
+    if compact:
+        summary['events'] = [event_display(item) for item in summary['events']]
+    return summary
+
+
+@app.get('/api/events/summary')
+def events_summary(lang: str = Query(default='zh', pattern='^(zh|en)$'), tz: str | None = None):
+    timezone = viewer_timezone(tz)
+    with store.session() as db:
+        return event_summary(db, lang, timezone, compact=True)
+
+
 @app.get('/api/events')
 def events(lang: str = Query(default='zh', pattern='^(zh|en)$'), tz: str | None = None,
            compact: bool = False, list_only: bool = False, offset: int = Query(default=0, ge=0),
-           kind: str = Query(default='all', pattern='^(all|official|media)$'), q: str = ''):
+           kind: str = Query(default='all', pattern='^(all|official|media)$'), q: str = '',
+           include_summary: bool = True):
     local_zone=viewer_timezone(tz)
     with store.session() as db:
         items = recent_events(db, 600, 7, local_zone)
@@ -247,18 +281,16 @@ def events(lang: str = Query(default='zh', pattern='^(zh|en)$'), tz: str | None 
             translated_snapshot(db, {'events': items},lang)
         calendar=merge_calendar_events([item for item in items if item['kind']=='calendar'])
         items=[item for item in items if item['kind']!='calendar']+calendar
-        daily_summary=news.summary_view(db,lang=lang,timezone=local_zone)
-        translated_snapshot(db,daily_summary,lang)
+        summary = {'daily_summary': event_summary(db, lang, local_zone, compact=compact)} if include_summary else {}
         config=runtime.read(db)
         signals=polymarket.current_markets(db,dt.datetime.now(store.UTC),config)
         if lang=='zh':signals=polymarket.localized_markets(db,signals)
     end = dt.datetime.now(local_zone).date() + dt.timedelta(days=7)
     if compact:
-        daily_summary['events']=[event_display(item) for item in daily_summary['events']]
         return {**result,'items':[event_display(item,calendar=True) for item in calendar],
-                'calendar_max':end.isoformat(),'daily_summary':daily_summary,
+                'calendar_max':end.isoformat(),**summary,
                 'prediction_markets':signals}
-    return {'items': items, 'calendar_max': end.isoformat(),'daily_summary':daily_summary,
+    return {'items': items, 'calendar_max': end.isoformat(),**summary,
             'prediction_markets':signals}
 
 

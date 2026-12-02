@@ -36,6 +36,7 @@ def init():
         CREATE TABLE IF NOT EXISTS quotes(series TEXT PRIMARY KEY, value REAL NOT NULL, previous_close REAL,
           stamp TEXT NOT NULL, session_date TEXT NOT NULL, source TEXT NOT NULL, url TEXT NOT NULL, seen TEXT NOT NULL, amount REAL);
         CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, fingerprint TEXT UNIQUE, title TEXT, stamp TEXT, source TEXT, url TEXT, kind TEXT, topic TEXT, seen TEXT);
+        CREATE INDEX IF NOT EXISTS events_stamp ON events(stamp);
         CREATE TABLE IF NOT EXISTS jobs(name TEXT PRIMARY KEY, checked TEXT, success TEXT, error TEXT, failures INTEGER DEFAULT 0);
         CREATE TABLE IF NOT EXISTS config(key TEXT PRIMARY KEY,value TEXT);
         CREATE TABLE IF NOT EXISTS cpi_unavailable(series TEXT PRIMARY KEY, period TEXT NOT NULL, baseline TEXT NOT NULL);

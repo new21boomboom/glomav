@@ -48,7 +48,7 @@ const glossary = () => {
   ];
   return `<section class="glossary"><h3>英文缩写词解释</h3><dl>${terms.map(([term,meaning])=>`<div><dt>${term}</dt><dd>${meaning}</dd></div>`).join('')}</dl></section>`;
 };
-let current = null, generation=0, reportRequest=0, cache=null, historyBefore=null, historyDate="";
+let current = null, generation=0, reportRequest=0, historyBefore=null, historyDate="";
 let stopHeatmaps;
 let marketSeries=new Map();
 let eventSource=[],eventFilter='all',eventSearch='',eventTotal=0,eventRequest=0,eventSearchTimer;
@@ -133,7 +133,7 @@ function sectorCard(s, narrative, old, {historical=false, forecasts=[], showData
   }
   const status=changed?'方向已变':score(s)?'接近确认':f.side==null?'待确认':'持续观察';
   return `<details class="sector" data-sector="${s.id}"><summary>
-      <span class="sector-title"><strong>${esc(s.name)}</strong><small>${esc(s.reference_name)} · ${formatTime(s.trend_point?.period||s.point?.period)}${s.trend_point?.live&&!(historical&&s.market_prices?.[s.primary])?` · ${isEnglish()?'live':'实时'} ${fmt(s.trend_point.value)} ${esc(s.unit)}`:''}</small></span>
+      <span class="sector-title"><strong>${esc(s.name)}</strong><small>${esc(s.reference_name)} · ${formatTime(s.trend_point?.period||s.point?.period)}${s.trend_point?.live&&!(historical&&(s.has_primary_price??s.market_prices?.[s.primary]))?` · ${isEnglish()?'live':'实时'} ${fmt(s.trend_point.value)} ${esc(s.unit)}`:''}</small></span>
       <span class="sector-direction"><small>1–3 个交易日</small>${chip(f.direction,accent(f))}</span>
       <span class="sector-direction"><small>2–6 周</small>${chip(w.direction,accent(w))}</span>
       <span class="sector-state">${esc(status)} <b aria-hidden="true">⌄</b></span>
@@ -317,7 +317,25 @@ function events(d){
   const calendar=d.items.filter(e=>e.kind==='calendar' && e.stamp.slice(0,10)>=today&&e.stamp.slice(0,10)<=d.calendar_max).sort((a,b)=>a.stamp.localeCompare(b.stamp));
   const released=d.items.filter(e=>e.kind==='calendar'&&e.stamp.slice(0,10)<today&&e.actual!=null).sort((a,b)=>b.stamp.localeCompare(a.stamp)).slice(0,8);
   eventSource=d.page;eventTotal=d.total;eventFilter='all';eventSearch='';
-  return `${heading('政策与经济日历','新闻热点','美国、中国、欧洲及其他主要市场的政策决定、数据发布与市场事件。')}${newsSummaryPanel(d.daily_summary)}${predictionPanel(d.prediction_markets)}<div class="event-grid"><section class="panel"><div class="event-toolbar"><h2>已发生 <span id="event-count" class="quiet"></span></h2><input id="event-search" type="search" aria-label="搜索事件" placeholder="搜索标题或来源"></div><div class="filters event-filters" role="group" aria-label="事件类别"><button class="selected" data-event-filter="all">全部</button><button data-event-filter="official">官方</button><button data-event-filter="media">媒体</button></div><div id="event-list"></div></section><section class="panel"><h2>未来七天</h2><p class="quiet">官方初步日程可能调整；未注明具体时刻的项目按全天日期显示。</p>${calendar.map(calendarRow).join('')}${released.length?`<h2 class="released-title">最近公布</h2>${released.map(calendarRow).join('')}`:''}<small class="calendar-attribution"><a href="https://xoomar.com/markets/calendar" target="_blank" rel="noopener">Data: XOOMAR</a> · Release dates and figures: Bureau of Labor Statistics, Bureau of Economic Analysis, Census Bureau, Federal Reserve Board, FRED (Federal Reserve Bank of St. Louis) and U.S. Treasury.</small></section></div>`;
+  return `${heading('政策与经济日历','新闻热点','美国、中国、欧洲及其他主要市场的政策决定、数据发布与市场事件。')}<section class="panel news-summary" data-news-summary aria-busy="true"><h2>AI 过去24小时重点新闻总结</h2><p class="quiet" role="status">正在读取…</p></section>${predictionPanel(d.prediction_markets)}<div class="event-grid"><section class="panel"><div class="event-toolbar"><h2>已发生 <span id="event-count" class="quiet"></span></h2><input id="event-search" type="search" aria-label="搜索事件" placeholder="搜索标题或来源"></div><div class="filters event-filters" role="group" aria-label="事件类别"><button class="selected" data-event-filter="all">全部</button><button data-event-filter="official">官方</button><button data-event-filter="media">媒体</button></div><div id="event-list"></div></section><section class="panel"><h2>未来七天</h2><p class="quiet">官方初步日程可能调整；未注明具体时刻的项目按全天日期显示。</p>${calendar.map(calendarRow).join('')}${released.length?`<h2 class="released-title">最近公布</h2>${released.map(calendarRow).join('')}`:''}<small class="calendar-attribution"><a href="https://xoomar.com/markets/calendar" target="_blank" rel="noopener">Data: XOOMAR</a> · Release dates and figures: Bureau of Labor Statistics, Bureau of Economic Analysis, Census Bureau, Federal Reserve Board, FRED (Federal Reserve Bank of St. Louis) and U.S. Treasury.</small></section></div>`;
+}
+async function fetchEventSummary(){
+  const panel=main.querySelector('[data-news-summary]');if(!panel)return;
+  const page=generation;
+  panel.setAttribute('aria-busy','true');
+  const status=panel.querySelector('[role="status"]');
+  status.textContent=isEnglish()?'Loading…':'正在读取…';
+  const active=()=>page===generation&&panel.isConnected;
+  try{
+    const summary=await api('events/summary');
+    if(active())panel.outerHTML=localizeHtml(newsSummaryPanel(summary));
+  }catch{
+    if(active()){
+      status.textContent=isEnglish()?'Could not load the news summary.':'新闻总结读取失败。';
+      status.insertAdjacentHTML('afterend',`<button class="outline" data-summary-retry>${isEnglish()?'Retry':'重试'}</button>`);
+      panel.setAttribute('aria-busy','false');
+    }
+  }
 }
 function renderEventList(){
   const list=el('event-list');if(!list)return;
@@ -402,9 +420,9 @@ async function load(refresh=false){
   if(!refresh)main.setAttribute('aria-busy','true');
   document.querySelectorAll('nav a').forEach(a=>a.getAttribute('href')===`#${route}`?a.setAttribute('aria-current','page'):a.removeAttribute('aria-current'));
   try{
-    const path=['market','events','reports'].includes(route)?`${route}?compact=true`:route;
+    const path=route==='events'?'events?compact=true&include_summary=false':
+      ['overview','market','reports'].includes(route)?`${route}?compact=true`:route;
     const d=route==='history'||route==='heatmaps'?null:await api(path);if(id!==generation)return;
-    if(route==='overview')cache=d;
     const open=refresh?[...main.querySelectorAll('.sector[open]')].map(x=>x.dataset.sector):[];
     const marketOpen=refresh?new Set([...main.querySelectorAll('details[data-market-key][open]')].map(x=>x.dataset.marketKey)):new Set();
     const marketGroup=refresh?main.querySelector('[data-group].selected')?.dataset.group:null;
@@ -415,7 +433,7 @@ async function load(refresh=false){
     if(marketOpen.size)main.querySelectorAll('details[data-market-key]').forEach(x=>{if(marketOpen.has(x.dataset.marketKey)){renderMarketDetail(x);x.open=true;}});
     if(marketGroup)main.querySelectorAll('[data-group]').forEach(x=>{if(x.dataset.group===marketGroup)x.click();});
     if(route==='reports'&&d.history.length)selectReport(d.history[0].id);if(route==='history')fetchHistory();
-    if(route==='events')renderEventList();
+    if(route==='events'){renderEventList();fetchEventSummary();}
     if(current&&current!==route&&!refresh)window.scrollTo(0,0);
     if(route==='heatmaps')stopHeatmaps=initHeatmaps(main,lang);
     current=route;
@@ -437,6 +455,7 @@ main.addEventListener('click',(e)=>{
   if(b.hasAttribute('data-retry'))load();
   if(b.dataset.report)selectReport(b.dataset.report);if(b.hasAttribute("data-history-search"))fetchHistory();if(b.hasAttribute("data-history-all")){el("history-date").value="";fetchHistory();}if(b.hasAttribute("data-history-more"))fetchHistory(false);
   if(b.dataset.eventFilter){clearTimeout(eventSearchTimer);eventFilter=b.dataset.eventFilter;main.querySelectorAll('[data-event-filter]').forEach(x=>x.classList.toggle('selected',x===b));fetchEvents();}
+  if(b.hasAttribute('data-summary-retry')){b.remove();fetchEventSummary();}
   if(b.hasAttribute('data-event-more'))fetchEvents(true);
   if(b.dataset.eventRetry)fetchEvents(b.dataset.eventRetry==='append');
   if(b.dataset.group){

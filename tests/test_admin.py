@@ -154,6 +154,10 @@ class AdminTests(unittest.TestCase):
         calendar=response.json()['calendar']
         self.assertTrue(any(event['fingerprint']=='calendar-inside' for event in calendar))
         self.assertFalse(any(event['fingerprint']=='calendar-outside' for event in calendar))
+        with patch('api.web.recent_events', side_effect=AssertionError('calendar must not scan news')):
+            compact = self.client.get('/api/overview?tz=Asia/Shanghai&compact=true').json()
+        self.assertEqual([event['stamp'] for event in compact['calendar']], [inside])
+        self.assertEqual(compact['calendar'][0]['title_zh'], '重要数据')
 
     def test_compact_events_paginates_and_filters_beyond_first_page(self):
         now=dt.datetime.now(store.UTC)
@@ -167,6 +171,12 @@ class AdminTests(unittest.TestCase):
         self.assertEqual(first['total'],25)
         self.assertEqual(len(first['page']),20)
         self.assertIn('daily_summary',first)
+        with patch('api.web.news.summary_view', side_effect=AssertionError('first page must skip the summary')):
+            fast=self.client.get('/api/events?compact=true&include_summary=false').json()
+        self.assertEqual(fast, {key:value for key,value in first.items() if key!='daily_summary'})
+        summary=self.client.get('/api/events/summary').json()
+        for key in ('date','status','pending_count','events'):
+            self.assertEqual(summary[key],first['daily_summary'][key])
         self.assertNotIn('fingerprint',first['page'][0])
         second=self.client.get('/api/events?compact=true&list_only=true&offset=20').json()
         self.assertEqual(set(second),{'page','total'})
@@ -199,7 +209,8 @@ class AdminTests(unittest.TestCase):
     def test_overview_is_compact_without_changing_report_detail(self):
         seen=store.now()
         sector={'id':'us','primary':'sp500','point':{'id':42,'value':5000},
-                'frames':{'short':{'side':1,'upper':5010},'swing':{'side':0}},'evidence':{'sp500':{'id':42}}}
+                'frames':{'short':{'side':1,'upper':5010},'swing':{'side':0}},'evidence':{'sp500':{'id':42}},
+                'market_prices':{'sp500':{'value':5000}}}
         full={'sectors':[sector],'events':[{'title':'Archived headline'}],'version':engine.RULE_VERSION}
         narrative={'us':{'thesis':'Keep the thesis','refs':[42],'event_refs':[1]},'market_summary':'Full summary'}
         with store.session() as db:
@@ -217,6 +228,13 @@ class AdminTests(unittest.TestCase):
             self.assertEqual(result['latest']['narrative'],{'us':{'thesis':'Keep the thesis','refs':[42]}})
             self.assertEqual(set(result['last_ai']),{'stamp','ai_forecasts','summary_sections'})
             self.assertEqual(result['last_ai']['summary_sections'],[])
+            overview = self.client.get('/api/overview', params={'lang':lang, 'compact':True}).json()
+            self.assertEqual(overview['latest']['narrative'], {'us':{'thesis':'Keep the thesis'}})
+            self.assertNotIn('snapshot', overview['latest'])
+            self.assertEqual(overview['snapshot']['sectors'], [
+                {**{key: value for key, value in sector.items() if key not in ('evidence', 'market_prices')},
+                 'has_primary_price':True}])
+            self.assertEqual(overview['previous'], result['previous'])
             report_id=2 if lang=='zh' else 4
             detail=self.client.get(f'/api/reports/{report_id}',params={'lang':lang}).json()
             self.assertEqual(detail['snapshot'],full)
