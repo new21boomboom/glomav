@@ -57,7 +57,10 @@ def init():
         CREATE INDEX IF NOT EXISTS ai_forecast_report ON ai_forecasts(report);
         CREATE INDEX IF NOT EXISTS ai_forecast_pending ON ai_forecasts(series,period) WHERE realised IS NULL;
         ''')
-        if 'provider' not in {row['name'] for row in db.execute('PRAGMA table_info(jobs)')}:
+        job_columns={row['name'] for row in db.execute('PRAGMA table_info(jobs)')}
+        if 'model_usage' not in job_columns:
+            db.execute('ALTER TABLE jobs ADD COLUMN model_usage TEXT')
+        if 'provider' not in job_columns:
             db.execute('ALTER TABLE jobs ADD COLUMN provider TEXT')
         if 'source' not in {row['name'] for row in db.execute('PRAGMA table_info(obs)')}:
             db.execute('ALTER TABLE obs ADD COLUMN source TEXT')
@@ -75,6 +78,9 @@ def init():
             if name not in event_columns:
                 db.execute(f'ALTER TABLE events ADD COLUMN {name} TEXT')
         check_columns={row['name'] for row in db.execute('PRAGMA table_info(checks)')}
+        if 'model_usage' not in check_columns:
+            db.execute('ALTER TABLE checks ADD COLUMN model_usage TEXT')
+        db.execute('CREATE INDEX IF NOT EXISTS events_title ON events(title)')
         if 'detail' not in check_columns:
             db.execute('ALTER TABLE checks ADD COLUMN detail TEXT')
         report_columns={row['name'] for row in db.execute('PRAGMA table_info(reports)')}

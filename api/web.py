@@ -154,7 +154,7 @@ def overview(lang: str = Query(default='zh', pattern='^(zh|en)$'), tz: str | Non
         db.execute('BEGIN')
         reports = db.execute('SELECT * FROM reports WHERE lang=? ORDER BY id DESC LIMIT 2',(lang,)).fetchall()
         published = reports[0] if reports else None
-        check = db.execute('SELECT * FROM checks WHERE lang=? ORDER BY id DESC LIMIT 1',(lang,)).fetchone()
+        check = db.execute('SELECT id,stamp,status,report,detail,lang FROM checks WHERE lang=? ORDER BY id DESC LIMIT 1',(lang,)).fetchone()
         quotes = market_quotes(db)
         when = dt.datetime.now(store.UTC)
         if published:

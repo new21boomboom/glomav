@@ -26,13 +26,27 @@ function modelForm(profile,title,model){
   const keyRequired=model.key_configured?'':'required';
   return '<section class="card"><h2>'+title+'</h2><form data-model-profile="'+profile+'"><div class="form-grid">'+input('服务名称','name',model.name,'text','required maxlength="80"')+input(required('API 地址'),'base_url',model.base_url,'url','required maxlength="2048" placeholder="https://api.example.com/v1"')+'<label>'+required('模型名称')+'<select name="model" required data-model-select="'+profile+'">'+modelOptions(profile,model.model)+'</select></label><label data-custom-model hidden>手动填写模型名称<input name="model_custom" type="text" maxlength="150" autocomplete="off" placeholder="填写服务端模型 ID"></label><label>'+required('API 密钥')+'<input name="api_key" type="password" autocomplete="new-password" placeholder="'+(model.key_configured?'已配置，留空使用当前密钥':'请输入 API 密钥')+'" '+keyRequired+'></label></div><label class="check"><input type="checkbox" name="enabled" '+(model.enabled?'checked':'')+'>'+(profile==='research'?'启用 AI 研判':profile==='translation'?'启用新闻翻译':auditText('启用定时巡检','Enable scheduled audits'))+'</label>'+(profile==='translation'&&model.inherited?'<p class="help">当前沿用研判模型配置；保存后将建立独立的新闻翻译配置。</p>':'')+'<label class="check"><input type="checkbox" name="clear_key">清除已保存的 API 密钥</label><p class="help">API 地址可填写服务根地址、/v1 或完整 /v1/chat/completions。密钥不会回显；更换服务域名时请重新填写。</p><div class="actions"><button type="button" data-model-action="models">读取模型列表</button><button type="button" data-model-action="test">测试模型</button>'+button('保存设置')+'</div><p class="model-feedback" data-model-feedback role="status" aria-live="polite"></p></form></section>';
 }
+function usageLine(usage){
+  if(!usage)return '';
+  const number=value=>value==null?'—':Number(value).toLocaleString();
+  const fields=[
+    [auditText('模型请求','Model requests'),usage.requests],
+    [auditText('输入 token','Input tokens'),usage.input_tokens],
+    [auditText('输出 token','Output tokens'),usage.output_tokens],
+    [auditText('缓存命中 token','Cached input tokens'),usage.cached_input_tokens],
+  ];
+  if(usage.local_titles!=null)fields.push([auditText('本地处理标题','Local headlines'),usage.local_titles],
+    [auditText('复用译文','Reused translations'),usage.reused_titles]);
+  const incomplete=usage.requests>usage.responses_with_usage?auditText(' · 部分或全部请求未返回用量',' · Usage unavailable for some or all requests'):'';
+  return '<p class="help">'+esc(fields.map(([label,value])=>label+' '+number(value)).join(' · ')+incomplete)+'</p>';
+}
 function recentAnalysis(){
   const check=config.ai_status;
   const checkEn=config.ai_status_en;
   const error=check?.status==='ai_error'?'<p><span class="badge error">研判报错</span> '+esc(check.detail||'该次任务未保存详细错误信息')+'</p>':'';
   const errorEn=checkEn?.status==='ai_error'?'<p><span class="badge error">English analysis error</span> '+esc(checkEn.detail||'No error details')+'</p>':'';
   const status=x=>date(x?.stamp)+' · '+esc(({ai:'AI 研判成功',rules:'规则研判',unchanged:'证据未变',ai_error:'AI 调用失败'})[x?.status]||'等待检查');
-  return '<p>中文研判：'+status(check)+'</p>'+error+'<p>English analysis: '+status(checkEn)+'</p>'+errorEn;
+  return '<p>中文研判：'+status(check)+'</p>'+usageLine(check?.model_usage)+error+'<p>English analysis: '+status(checkEn)+'</p>'+usageLine(checkEn?.model_usage)+errorEn;
 }
 function manualFeedback(){
   const run=analysisState?.run;
@@ -86,14 +100,17 @@ async function startAnalysis(){
 function renderResearch(){
   return '<section class="card"><h1>AI 研判</h1><form id="interval-form"><div class="form-grid">'+input('检查频率 / 分钟','interval',config.interval,'number','min="5" max="10080" step="5" required')+'</div>'+button('保存检查频率')+'</form></section>'+modelForm('research','AI 市场研判',config.ai)+'<section class="card"><div class="toolbar"><h2>最近任务</h2>'+button('手动发起研判','button','id="manual-analysis"'+(analysisPending||analysisLoading||analysisState?.busy?' disabled':''))+'</div><div id="manual-analysis-status" class="model-feedback" role="status" aria-live="polite">'+manualFeedback()+'</div><div id="recent-analysis">'+recentAnalysis()+'</div></section>';
 }
-function renderTranslation(){
-  const translation=config.translation_status;
-  const translationEn=config.translation_status_en;
+function recentTranslation(){
+  const translation=translationRunState?.jobs?.zh??config.translation_status;
+  const translationEn=translationRunState?.jobs?.en??config.translation_status_en;
   const error=translation?.error?'<p><span class="badge error">翻译报错</span> '+esc(translation.error)+'</p>':'';
   const errorEn=translationEn?.error?'<p><span class="badge error">English translation error</span> '+esc(translationEn.error)+'</p>':'';
+  return '<p>中文标题：最近成功 '+date(translation?.success)+' · 最近检查 '+date(translation?.checked)+'</p>'+usageLine(translation?.model_usage)+error+'<p>English headlines: last success '+date(translationEn?.success)+' · last check '+date(translationEn?.checked)+'</p>'+usageLine(translationEn?.model_usage)+errorEn;
+}
+function renderTranslation(){
   const run=translationRunState?.run;
   const summary=translationResultText(run,translationError,translationPending,!!translationRunState?.busy);
-  return '<section class="card"><h1>新闻翻译</h1><form id="translation-interval-form"><div class="form-grid">'+input('翻译频率 / 分钟','translation_interval',config.translation_interval,'number','min="5" max="10080" step="5" required')+'</div><p class="help">采集任务每 5 分钟检查一次；手动翻译会立即处理待翻译标题。</p><div class="actions">'+button('保存翻译频率')+'</div></form></section>'+modelForm('translation','新闻标题翻译',config.translation_ai)+'<section class="card"><div class="toolbar"><h2>最近任务</h2><button id="manual-translation" type="button" '+(translationPending||translationLoading||translationRunState?.busy?'disabled':'')+'>手动发起翻译</button></div><div id="translation-run-status" class="model-feedback" role="status" aria-live="polite">'+summary+'</div><p>中文标题：最近成功 '+date(translation?.success)+' · 最近检查 '+date(translation?.checked)+'</p>'+error+'<p>English headlines: last success '+date(translationEn?.success)+' · last check '+date(translationEn?.checked)+'</p>'+errorEn+'</section>';
+  return '<section class="card"><h1>新闻翻译</h1><form id="translation-interval-form"><div class="form-grid">'+input('翻译频率 / 分钟','translation_interval',config.translation_interval,'number','min="5" max="10080" step="5" required')+'</div><p class="help">采集任务每 5 分钟检查一次；手动翻译会立即处理待翻译标题。</p><div class="actions">'+button('保存翻译频率')+'</div></form></section>'+modelForm('translation','新闻标题翻译',config.translation_ai)+'<section class="card"><div class="toolbar"><h2>最近任务</h2><button id="manual-translation" type="button" '+(translationPending||translationLoading||translationRunState?.busy?'disabled':'')+'>手动发起翻译</button></div><div id="translation-run-status" class="model-feedback" role="status" aria-live="polite">'+summary+'</div><div id="recent-translation">'+recentTranslation()+'</div></section>';
 }
 function translationResultText(run,error,pending,busy){
   const message=error||(pending?'正在提交翻译任务…':busy?(run?.status==='running'?'手动翻译正在运行…':'已有翻译任务在运行。'):({succeeded:'手动翻译已完成。',partial:'手动翻译部分成功。',failed:'手动翻译失败。',interrupted:'手动翻译已中断。'})[run?.status]||'');
@@ -107,6 +124,8 @@ function paintTranslation(){
   const feedback=$('translation-run-status');if(!feedback)return;
   const value=translationResultText(translationRunState?.run,translationError,translationPending,!!translationRunState?.busy);
   if(feedback.innerHTML!==value){feedback.innerHTML=value;localizeAdminTree(feedback);}
+  const recent=$('recent-translation'),details=recentTranslation();
+  if(recent.dataset.content!==details){recent.innerHTML=details;recent.dataset.content=details;localizeAdminTree(recent);}
 }
 async function refreshTranslation(){
   if(tab!=='translation'||!csrf||translationPending||translationLoading)return;

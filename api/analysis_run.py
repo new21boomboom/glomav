@@ -60,7 +60,7 @@ def status():
 
 def latest_checks():
     with store.session() as db:
-        return {lang: db.execute('SELECT id, stamp, status, detail FROM checks WHERE lang=? '
+        return {lang: db.execute('SELECT id, stamp, status, detail, model_usage FROM checks WHERE lang=? '
                                  'ORDER BY id DESC LIMIT 1', (lang,)).fetchone() for lang in ('zh', 'en')}
 
 

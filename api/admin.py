@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from pathlib import Path
-from . import store, runtime, custom, analysis_run, translation_run, source_audit, source_failover
+from . import store, runtime, custom, analysis_run, translation_run, source_audit, source_failover, model_usage
 from .source_inventory import inventory, public_url
 
 router=APIRouter()
@@ -113,7 +113,7 @@ def logout(response:Response,user=Depends(auth)):
 def analysis_status(response:Response,user=Depends(auth)):
     response.headers['Cache-Control']='no-store'
     state=analysis_run.status()
-    state['checks']={lang:dict(row) if row else None for lang,row in analysis_run.latest_checks().items()}
+    state['checks']={lang:model_usage.view(row) for lang,row in analysis_run.latest_checks().items()}
     return state
 
 @router.post('/api/admin/analysis-run',status_code=202)
@@ -134,7 +134,12 @@ def start_analysis(background:BackgroundTasks,user=Depends(auth)):
 @router.get('/api/admin/translation-run')
 def translation_status(response:Response,user=Depends(auth)):
     response.headers['Cache-Control']='no-store'
-    return translation_run.status()
+    state = translation_run.status()
+    with store.session() as db:
+        state['jobs'] = {lang: model_usage.view(db.execute(
+            'SELECT checked,success,error,failures,model_usage FROM jobs WHERE name=?',
+            ('event_translation_' + lang,)).fetchone()) for lang in ('zh','en')}
+    return state
 
 @router.post('/api/admin/translation-run',status_code=202)
 def start_translation(background:BackgroundTasks,user=Depends(auth)):
@@ -283,8 +288,8 @@ def view(config,db):
         customs.append({k:v for k,v in source.items() if k!='auth_secret'}|{'key_configured':bool(source.get('auth_secret'))})
     ai_job=last.get('event_translation_zh',{})
     en_job=last.get('event_translation_en',{})
-    check=db.execute("SELECT stamp,status,detail FROM checks WHERE lang='zh' ORDER BY id DESC LIMIT 1").fetchone()
-    check_en=db.execute("SELECT stamp,status,detail FROM checks WHERE lang='en' ORDER BY id DESC LIMIT 1").fetchone()
+    check=db.execute("SELECT stamp,status,detail,model_usage FROM checks WHERE lang='zh' ORDER BY id DESC LIMIT 1").fetchone()
+    check_en=db.execute("SELECT stamp,status,detail,model_usage FROM checks WHERE lang='en' ORDER BY id DESC LIMIT 1").fetchone()
     definitions=registry(db,config)
     market_defaults=default_market_cards(definitions)
     market_layout={group:[key for key in keys if key in market_defaults[group]]
@@ -302,10 +307,10 @@ def view(config,db):
         'translation_ai':translation_model,'source_audit_ai':audit_model,'source_backups':backups,
         'backup_adapters':{s['key']:{key:[{'id':adapter,'label':label} for adapter,label,_ in source_failover.builtins(s['key'],key,s['kind'])]
             for key in s['series'] if key in definitions and source_failover.supported(key,s['kind'],definitions[key])} for s in sources if s['enabled'] and s['kind'] in ('history','quote','intraday')},
-        'ai_status':dict(check) if check else None,'ai_status_en':dict(check_en) if check_en else None,
+        'ai_status':model_usage.view(check),'ai_status_en':model_usage.view(check_en),
         'translation_interval':int(store.setting(db,'translation_interval',5)),
-        'translation_status':{k:ai_job.get(k) for k in ('checked','success','error','failures')},
-        'translation_status_en':{k:en_job.get(k) for k in ('checked','success','error','failures')}}
+        'translation_status':model_usage.view({k:ai_job.get(k) for k in ('checked','success','error','failures','model_usage')}),
+        'translation_status_en':model_usage.view({k:en_job.get(k) for k in ('checked','success','error','failures','model_usage')})}
 
 @router.get('/api/admin/config')
 def config_get(user=Depends(auth)):

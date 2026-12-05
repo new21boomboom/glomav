@@ -52,13 +52,20 @@ IRRELEVANT_HEADLINE=re.compile(
     r'|体育博彩|赔率|让分|上半场|率先得到\d+分|比赛比分|总进球|季后赛|联赛赛程|省委常委选举产生',re.I)
 
 
+QUOTE_TITLE_PLACEHOLDER = re.compile(r'META_TITLE_QUOTE(?:\s+-\s+Yahoo Finance)?', re.I)
+
+
+def is_placeholder_headline(title):
+    return bool(QUOTE_TITLE_PLACEHOLDER.fullmatch((title or '').strip()))
+
+
 def relevant_events(rows,limit=600):
     if limit<=0:return []
     official=[];other=[];seen=set()
     for row in rows:
         item=dict(row)
         title=item.get('title_zh') or item.get('title') or ''
-        if item.get('kind')=='media' and IRRELEVANT_HEADLINE.search(title):continue
+        if item.get('kind')=='media' and (is_placeholder_headline(item.get('title')) or IRRELEVANT_HEADLINE.search(title)):continue
         normalized=re.sub(r'\|[^|]{2,80}$','',title)
         normalized=re.sub(r'[^\w一-龥]','',normalized.lower())
         identity=(item.get('kind'),normalized)
@@ -238,7 +245,7 @@ def news_candidate(event, published, lang):
     localized = article_title(event.get('title_'+lang) or '', source)
     titles = tuple(dict.fromkeys(t for t in (original, localized) if t))
     official = event['kind'] == 'official'
-    if not titles or (not official and any(IRRELEVANT_HEADLINE.search(t) for t in titles)):
+    if not titles or (not official and (is_placeholder_headline(original) or any(IRRELEVANT_HEADLINE.search(t) for t in titles))):
         return None
     regions, basis = headline_regions(original, localized, source, event['kind'], event.get('topic'))
     themes, impact = headline_metadata(titles, official)

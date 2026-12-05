@@ -20,14 +20,17 @@ class SourceAuditVerification(unittest.TestCase):
             runtime.write(db, {**runtime.read(db),'custom_sources':[config]})
             def model_response(*args,**kwargs):
                 body=json.loads(kwargs['json']['messages'][1]['content'])
-                sectors=[{'id':item['id'],'thesis':'Observed.','counter':'Monitor.','action':'Wait.','refs':[int(i) for i in item['data']], 'event_refs':[]} for item in body['sectors']]
+                sectors=[{'id':item['id'],'thesis':'Observed.','counter':'Monitor.','action':'Wait.','refs':item['allowed_refs'], 'event_refs':[]} for item in body['sectors']]
                 response=Mock(ok=True,is_redirect=False); response.json.return_value={'choices':[{'message':{'content':json.dumps({'market_summary':'Await confirmation.','sectors':sectors,'news_summary':'No material news.','news_refs':[]})}}]}; return response
             with patch.object(engine.requests,'post',side_effect=model_response) as request:
                 for lang,sector_id in [('zh','cn_rates'),('en','cny')]:
                     snap=engine.snapshot(db,lang)
                     self.assertEqual(next(x for x in snap['sectors'] if x['id']==sector_id)['evidence']['custom_test']['value'],1.2)
                     engine.model_call(snap)
-                    self.assertTrue(any(x['series']=='custom_test' and x['value']==1.2 for x in json.loads(request.call_args.kwargs['json']['messages'][1]['content'])['sectors'] if x['id']==sector_id for x in x['data'].values()))
+                    body=json.loads(request.call_args.kwargs['json']['messages'][1]['content'])
+                    sector=next(item for item in body['sectors'] if item['id']==sector_id)
+                    evidence=[body['evidence_by_id'][str(ref)] for ref in sector['allowed_refs']]
+                    self.assertTrue(any(item['series']=='custom_test' and item['value']==1.2 for item in evidence))
 
     def test_builtin_catalog_has_no_missing_endpoint_or_unknown_series(self):
         from api.source_inventory import SOURCES, inventory

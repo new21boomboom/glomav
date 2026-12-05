@@ -254,6 +254,47 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(result, {1: 'English headline'})
         self.assertEqual(issues, ['id 2: missing or empty title_en', 'id 3: duplicate id', 'id 4: wrong target language', 'missing IDs 5'])
 
+    def test_translation_stops_after_two_consecutive_non_json_replies(self):
+        from unittest.mock import Mock, patch
+        from api.engine import translate_event_titles
+        from api.model_usage import counters
+
+        items = [{'id': ident, 'title': 'Original'} for ident in range(1, 81)]
+        response = Mock()
+        response.json.return_value = {'choices': [{'finish_reason':'stop', 'message': {'content':'I cannot answer this.'}}]}
+        connection = {'base_url':'https://model.example/v1', 'model':'test', 'api_key':'test-key'}
+        issues, usage = [], counters()
+        with patch('api.engine.runtime.model', return_value=connection), patch('api.engine.requests.post', return_value=response) as post:
+            self.assertEqual(translate_event_titles(items, 'zh', issues=issues, usage=usage), {})
+        self.assertEqual(post.call_count, 2)
+        self.assertEqual(usage['requests'], 2)
+        self.assertIn('model returned non-JSON text', issues[0])
+        self.assertIn('remaining batches deferred', issues[-1])
+
+    def test_english_translation_accepts_generic_title_only_for_valid_target_text(self):
+        import json
+        from unittest.mock import Mock, patch
+        from api.engine import translate_event_titles
+
+        items = [{'id': ident, 'title': '原文'} for ident in range(1, 6)]
+        answer = {'items': [
+            {'id': 1, 'title': 'A translated headline'},
+            {'id': 2, 'title': '原文'},
+            {'id': 3, 'title': 'Ignored alias', 'title_en': 'Preferred headline'},
+            {'id': 4, 'title': 'First headline'},
+            {'id': 4, 'title': 'Conflicting headline'},
+            {'id': 5, 'title': '   '},
+        ]}
+        response = Mock()
+        response.json.return_value = {'choices': [{'message': {'content': json.dumps(answer)}}]}
+        connection = {'base_url': 'https://model.example/v1', 'model': 'test', 'api_key': 'test-key'}
+        issues = []
+        with patch('api.engine.runtime.model', return_value=connection), patch('api.engine.requests.post', return_value=response) as post:
+            result = translate_event_titles(items, 'en', issues=issues)
+        self.assertEqual(result, {1: 'A translated headline', 3: 'Preferred headline'})
+        self.assertEqual(issues, ['id 2: wrong target language', 'id 4: duplicate id', 'id 5: missing or empty title_en'])
+        post.assert_called_once()
+
     def test_event_translation_fits_overlong_valid_title_without_requeueing(self):
         import json
         from unittest.mock import Mock, patch
@@ -440,7 +481,7 @@ class RuleTests(unittest.TestCase):
             self.assertEqual(output['market_summary_directions'][0]['quote'], '偏弱为主')
             self.assertEqual(output['market_summary_directions'][0]['direction'], 'down')
             sent = json.loads(request.call_args.kwargs['json']['messages'][1]['content'])
-            self.assertEqual(sent['sectors'][0]['data']['23']['previous'], 120)
+            self.assertEqual(sent['evidence_by_id']['23']['previous'], 120)
             self.assertEqual(sent['sectors'][0]['allowed_refs'], [23])
             self.assertIn('499',request.call_args.kwargs['json']['messages'][0]['content'])
             answer['market_summary'] = '震' * 498 + '。'

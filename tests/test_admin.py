@@ -125,7 +125,7 @@ class AdminTests(unittest.TestCase):
                            (fingerprint,title,stamp,source,'https://example.com/'+fingerprint,kind,'韩国政策与经济',now.isoformat()))
 
         seen=[]
-        def translate(rows,lang,issues=None):
+        def translate(rows,lang,issues=None,usage=None):
             seen.append((lang,{row['title'] for row in rows}))
             field='title_en' if lang=='en' else 'title_zh'
             return {row['id']:('Bank of Korea release' if lang=='en' else '韩国央行发布') for row in rows}
@@ -140,6 +140,59 @@ class AdminTests(unittest.TestCase):
             rows=db.execute("SELECT kind,title_zh,title_en FROM events WHERE fingerprint LIKE 'bok-%' ORDER BY kind").fetchall()
         self.assertEqual([(row['kind'],row['title_zh'],row['title_en']) for row in rows],
                          [('calendar','韩国央行发布','Bank of Korea release'),('official','韩国央行发布','Bank of Korea release')])
+
+    def test_quote_placeholder_is_hidden_and_not_sent_for_translation(self):
+        title = 'META_TITLE_QUOTE - Yahoo Finance'
+        stamp = store.now()
+        event = (title, stamp, 'Yahoo Finance', 'https://example.com/quote', 'media', 'US')
+        with patch.object(worker.feeds, 'google_news', return_value=([], [event])):
+            worker.collect(force=True, only=['google_news'])
+        with store.session() as db:
+            self.assertIsNone(db.execute('SELECT id FROM events WHERE title=?', (title,)).fetchone())
+            db.execute("INSERT INTO events(fingerprint,title,stamp,source,url,kind,seen) VALUES(?,?,?,?,?,'media',?)",
+                       ('old-placeholder',title,stamp,event[2],event[3],stamp))
+        with patch.object(engine, 'model_enabled', return_value=True), patch.object(engine.requests, 'post') as post:
+            result = worker.translate_events(force=True)
+        self.assertEqual([result[lang]['status'] for lang in ('zh','en')], ['no_work','no_work'])
+        post.assert_not_called()
+        for lang in ('zh','en'):
+            response = self.client.get('/api/events', params={'lang':lang,'compact':True})
+            self.assertEqual(response.status_code, 200)
+            self.assertNotIn(title, response.text)
+
+    def test_translation_reuses_exact_titles_and_records_local_and_model_usage(self):
+        now=store.now()
+        english='Stocks rise as traders await the report'
+        traditional='美聯儲表示通脹仍高於目標'
+        japanese='日本の市場を振り返る'
+        with store.session() as db:
+            for ix,title,zh,en in ((1,english,'股市上涨',None),(2,english,None,None),
+                                    (3,traditional,None,'The Fed says inflation remains above target'),
+                                    (4,japanese,'回顾日本市场',None),(5,japanese,'回顾日本市场',None)):
+                db.execute("INSERT INTO events(fingerprint,title,stamp,kind,seen,title_zh,title_en) VALUES(?,?,?,'media',?,?,?)",
+                           (f'usage-{ix}',title,now,now,zh,en))
+
+        def reply(*args,**kwargs):
+            rows=json.loads(kwargs['json']['messages'][1]['content'])
+            self.assertEqual([row['title'] for row in rows],[japanese])
+            result={'items':[{'id':rows[0]['id'],'title_en':'A look back at Japan’s market'}]}
+            return Mock(json=lambda:{'choices':[{'message':{'content':store.dumps(result)}}],
+                                      'usage':{'prompt_tokens':64,'completion_tokens':22,
+                                               'prompt_tokens_details':{'cached_tokens':0}}})
+
+        with patch.object(engine,'model_enabled',return_value=True),patch.object(engine.requests,'post',side_effect=reply) as post:
+            run=worker.translate_events(force=True)
+        post.assert_called_once()
+        self.assertEqual((run['zh']['count'],run['en']['count']),(2,4))
+        self.login()
+        jobs=self.client.get('/api/admin/translation-run').json()['jobs']
+        self.assertEqual(jobs['zh']['model_usage']['requests'],0)
+        self.assertEqual(jobs['zh']['model_usage']['reused_titles'],1)
+        self.assertEqual(jobs['en']['model_usage'],{'requests':1,'responses_with_usage':1,
+            'local_titles':2,'reused_titles':1,'input_tokens':64,'output_tokens':22,'cached_input_tokens':0})
+        with store.session() as db:
+            self.assertEqual(db.execute("SELECT title_zh FROM events WHERE fingerprint='usage-3'").fetchone()[0],
+                             '美联储表示通胀仍高于目标')
 
     def test_overview_includes_upcoming_calendar_within_seven_days(self):
         from api.timing import CN

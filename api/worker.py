@@ -2,7 +2,7 @@ import argparse, concurrent.futures, datetime as dt, logging, os, re, sqlite3
 from dataclasses import dataclass, replace
 from urllib.parse import urlsplit
 import requests
-from . import feeds, store, runtime, custom, macro, news, polymarket
+from . import feeds, store, runtime, custom, headline_translation, macro, model_usage, news, polymarket
 from .timing import CN, clock
 from .catalog import SERIES, SINA_CHINA_INDEXES, SINA_DOMESTIC_FUTURES, SINA_OIL_FUTURES, SPOT_METAL_SYMBOLS, YAHOO_QUOTE_CODES
 
@@ -180,6 +180,8 @@ def run_task(task,backfill,config=None):
             news_cutoff=dt.datetime.now(store.UTC)-dt.timedelta(days=7)
             for item in events:
                 title,stamp,source,url,kind,topic,*metadata=item
+                if kind == 'media' and news.is_placeholder_headline(title):
+                    continue
                 if kind in ('official','media'):
                     published=news.event_time(stamp)
                     if published is None or published < news_cutoff:
@@ -223,10 +225,14 @@ def translate_events(force=False):
     with store.session() as db:
         interval=int(store.setting(db,'translation_interval',5))
         pending=polymarket.pending_titles(db,now,runtime.read(db))
-        todo={
-            'zh':[dict(row) for row in db.execute('SELECT id,title FROM events WHERE title_zh IS NULL AND stamp>=? AND stamp<? AND source IS NOT ? ORDER BY CASE WHEN kind=\'calendar\' THEN 0 WHEN kind=\'official\' THEN 1 ELSE 2 END,stamp DESC,id DESC LIMIT 80',(start,end,news.RETIRED_ORACLE))],
-            'en':[dict(row) for row in db.execute('SELECT id,title FROM events WHERE title_en IS NULL AND stamp>=? AND stamp<? AND source IS NOT ? ORDER BY CASE WHEN kind=\'calendar\' THEN 0 WHEN kind=\'official\' THEN 1 ELSE 2 END,stamp DESC,id DESC LIMIT 80',(start,end,news.RETIRED_ORACLE))],
-        }
+        db.create_function('is_placeholder_headline', 1, news.is_placeholder_headline, deterministic=True)
+        todo = {}
+        for lang in ('zh', 'en'):
+            todo[lang] = [dict(row) for row in db.execute(
+                f"SELECT id,title FROM events WHERE title_{lang} IS NULL AND stamp>=? AND stamp<? "
+                "AND source IS NOT ? AND NOT (kind='media' AND is_placeholder_headline(title)) "
+                "ORDER BY CASE WHEN kind='calendar' THEN 0 WHEN kind='official' THEN 1 ELSE 2 END, "
+                'stamp DESC,id DESC LIMIT 80', (start, end, news.RETIRED_ORACLE))]
     # Reserve space in the Chinese batch so a busy news queue cannot starve displayed titles.
     news_rows=todo['zh']
     next_id=max((row['id'] for row in news_rows),default=0)+1
@@ -238,30 +244,38 @@ def translate_events(force=False):
             results[lang]={'status':'no_work','count':0}
             continue
         name=f'event_translation_{lang}'
+        usage = model_usage.counters()
         try:
             with store.session() as db:
                 job=db.execute('SELECT checked FROM jobs WHERE name=?',(name,)).fetchone()
             if not force and job and now-dt.datetime.fromisoformat(job['checked'])<dt.timedelta(minutes=interval):
                 results[lang]={'status':'waiting','count':0}
                 continue
+            extra = polymarket_rows if lang == 'zh' else {}
+            with store.session() as db:
+                titles, queued, duplicates, reused, local = headline_translation.plan(db, rows, lang, extra)
+            usage.update(local_titles=local, reused_titles=reused)
             issues = []
-            titles = translate_event_titles(rows,lang,issues=issues)
+            if queued:
+                titles.update(translate_event_titles(queued,lang,issues=issues,usage=usage))
+            repeated = {ident:titles[first] for ident,first in duplicates.items() if first in titles}
+            titles.update(repeated)
+            usage['reused_titles'] += len(repeated)
             pending = len(rows)-len(titles)
             detail = f'{pending} pending. '+ '; '.join(issues)[:400] if issues else None
             field = 'title_en' if lang=='en' else 'title_zh'
             checked = store.now()
             with store.session() as db:
                 db.execute('BEGIN IMMEDIATE')
-                extra=polymarket_rows if lang=='zh' else {}
                 db.executemany(f'UPDATE events SET {field}=? WHERE id=? AND {field} IS NULL',
                                [(title,ident) for ident,title in titles.items() if ident not in extra])
                 db.executemany('INSERT OR IGNORE INTO polymarket_titles(title,title_zh) VALUES(?,?)',
                                [(extra[ident],title) for ident,title in titles.items() if ident in extra])
-                db.execute('''INSERT INTO jobs(name,checked,success,error,failures) VALUES(?,?,?,?,?)
-                    ON CONFLICT(name) DO UPDATE SET checked=excluded.checked,
+                db.execute('''INSERT INTO jobs(name,checked,success,error,failures,model_usage) VALUES(?,?,?,?,?,?)
+                    ON CONFLICT(name) DO UPDATE SET checked=excluded.checked,model_usage=excluded.model_usage,
                     success=COALESCE(excluded.success,jobs.success),error=excluded.error,
                     failures=CASE WHEN excluded.error IS NULL THEN 0 ELSE jobs.failures+1 END''',
-                    (name,checked,checked if titles else None,detail,int(bool(detail))))
+                    (name,checked,checked if titles else None,detail,int(bool(detail)),store.dumps(usage)))
             if detail:
                 log.warning('%s: %s titles translated; %s',name,len(titles),detail)
             else:
@@ -273,7 +287,7 @@ def translate_events(force=False):
         except Exception as exc:
             detail=model_error_detail(exc) if isinstance(exc,requests.RequestException) else f'{type(exc).__name__}: {str(exc)[:150]}'
             with store.session() as db:
-                db.execute('INSERT INTO jobs(name,checked,error,failures) VALUES(?,?,?,1) ON CONFLICT(name) DO UPDATE SET checked=excluded.checked,error=excluded.error,failures=failures+1',(name,store.now(),detail))
+                db.execute('INSERT INTO jobs(name,checked,error,failures,model_usage) VALUES(?,?,?,1,?) ON CONFLICT(name) DO UPDATE SET checked=excluded.checked,error=excluded.error,failures=failures+1,model_usage=excluded.model_usage',(name,store.now(),detail,store.dumps(usage)))
             log.warning('%s: %s',name,detail)
             results[lang]={'status':'failed','error':detail}
     return results

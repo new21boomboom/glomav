@@ -82,10 +82,11 @@ class PriceFactsTests(unittest.TestCase):
                 with patch.object(engine.requests, 'post', return_value=response) as post:
                     narrative = engine.model_call(snap)
                     sent = post.call_args.kwargs['json']['messages']
-                    market = json.loads(sent[1]['content'])['sectors'][0]
+                    body = json.loads(sent[1]['content'])
+                    market = body['sectors'][0]
                     self.assertIn('market_prices', sent[0]['content'])
-                    self.assertEqual(market['market_prices']['xagusd'], fact)
-                    self.assertEqual(market['data'][str(history['id'])]['period'], '2026-11-30')
+                    self.assertEqual(body['prices_by_key'][market['market_prices']['xagusd']], fact)
+                    self.assertEqual(body['evidence_by_id'][str(history['id'])]['period'], '2026-11-30')
                 saved[lang] = db.execute('INSERT INTO reports(stamp,mode,snapshot,narrative,lang) VALUES(?,?,?,?,?)',
                                          (self.now.isoformat(), 'ai', store.dumps(snap), store.dumps(narrative), lang)).lastrowid
             self.quote(db, 'xagusd', 41, 42.962, quote_age=1)

@@ -101,7 +101,7 @@ class SourceAuditTests(unittest.TestCase):
         def response_for_request(*args, **kwargs):
             body = json.loads(kwargs['json']['messages'][1]['content'])
             sectors = [{'id': item['id'], 'thesis': 'Evidence is available.', 'counter': 'Await confirmation.',
-                        'action': 'Monitor.', 'refs': [int(ref) for ref in item['data']], 'event_refs': []} for item in body['sectors']]
+                        'action': 'Monitor.', 'refs': item['allowed_refs'], 'event_refs': []} for item in body['sectors']]
             reply = Mock(ok=True, is_redirect=False)
             reply.json.return_value = {'choices': [{'message': {'content': json.dumps({
                 'market_summary': 'Await further evidence.', 'sectors': sectors,
@@ -113,9 +113,11 @@ class SourceAuditTests(unittest.TestCase):
                 snapshot = engine.snapshot(db, lang)
                 engine.model_call(snapshot)
                 payload = request.call_args.kwargs['json']['messages'][1]['content']
-                selected = next(item for item in json.loads(payload)['sectors'] if item['id'] == sector)
+                body = json.loads(payload)
+                selected = next(item for item in body['sectors'] if item['id'] == sector)
+                evidence = [body['evidence_by_id'][str(ref)] for ref in selected['allowed_refs']]
                 self.assertIn('Supplemental rates', payload)
-                self.assertTrue(any(item.get('series') == key and item['value'] == 1.25 for item in selected['data'].values()))
+                self.assertTrue(any(item.get('series') == key and item['value'] == 1.25 for item in evidence))
                 stale = engine.snapshot(db, lang, when=dt.datetime.now(store.UTC) + dt.timedelta(days=4))
                 self.assertTrue(all(key not in item['evidence'] for item in stale['sectors']))
     def test_quote_failover_waits_for_two_failures_and_admin_switchback(self):
